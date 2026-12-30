@@ -1,0 +1,15 @@
+Memontage
+Copyright 2026 mavparadeza
+
+Memontage turns your event clips into a highlight film.
+Licensed under the Apache License, Version 2.0.
+
+This product includes two model files made by others, unchanged:
+
+face_model.onnx: YuNet face detection, 2023mar, from the OpenCV Zoo.
+Copyright (c) 2020 Shiqi Yu. MIT License.
+
+speech_model.onnx: Silero VAD 6.3, 16k op15.
+Copyright (c) 2020-present Silero Team. MIT License.
+
+The full license texts are beside each model file, in the scripts folder.

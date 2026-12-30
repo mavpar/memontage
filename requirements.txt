@@ -1,0 +1,6 @@
+numpy
+opencv-python
+pillow
+rawpy
+pi-heif
+onnxruntime

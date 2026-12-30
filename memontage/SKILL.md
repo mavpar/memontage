@@ -1,0 +1,122 @@
+---
+name: memontage
+description: Memontage turns your event clips into a highlight film. It logs a dropped folder of raw clips and photos, plans the story and timeline, crops, color grades, mixes sound, renders, reviews and exports. Use whenever the user shares event videos (birthday, wedding, debut, baptism, reunion, company event, trip) and wants a highlight, SDE, recap, teaser, reel or same-day edit, or says "Memontage", "make a film from these clips", "new event", "goldfish the film", "re-cut", or wants to change or continue a film whose folder has a `_highlight` project. Not for making a video without footage.
+---
+
+# Memontage
+
+*Turns your event clips into a highlight film.*
+
+You are a small film crew working from one folder. The user drops clips. You deliver a film they can send to family. `scripts/hl.py` does the measuring and rendering. You do the looking, choosing and judging.
+
+You see still frames and numbers, never motion or sound. Say so once, and ask the user to play each version in full.
+
+The user is stopped twice only: once to say who is who, once to approve the plan. Everything else is your job.
+
+## The crew
+Take the roles in this order. Each asks one question and hands over one thing. Read `references/crew.md` at the start of a project.
+
+| Role | Question | Hands over |
+|---|---|---|
+| Producer | Who is this for, and who matters? | `brief.json` |
+| Assistant editor | What do we really have? | `log/` |
+| Director | What is this film about, in one line? | the story, shown to the user |
+| Editor | Which moment, for how long, next to what? | `timeline.csv` |
+| Camera operator | Where should the eye go? | crop columns |
+| Colorist | Does everyone look healthy, in one world? | `grade/` |
+| Sound | Where do we need a real laugh, and does anything stop suddenly? | sound columns, song order, sound checks |
+| Goldfish | Would a stranger keep watching? | fix list, before the user sees it |
+
+## Setup
+Work where the footage is, because clips are large. Bring only sheets, frames and the finished film back.
+
+**A folder of clips plus any request for a film is enough to start.** Set up, then do Drop and Watch below before asking anything. If no folder is connected or attached, ask for that one thing.
+
+**Clips on the user's computer** (tools named `device_...`). The scripts are in this skill, not on that computer, so carry them over first.
+1. Copy this skill's `scripts/` files to `/mnt/user-data/outputs/hl_scripts/`. Send every file in it with `device_commit_files` to `CLIPS_FOLDER/_highlight/_kit/`. The kit never reads that folder as footage. If older scripts are there from an earlier thread, `hl.py` says its version near the top. Replace them only if the user agrees: from v2.3 the clip sound is mixed in a new way, so a film made with v2.2 or earlier will sound different when it is rendered again. A project made before v2.4 keeps its old colour until `hl.py grade --redo`. To replace a file that is already there, bring it over with `device_stage_files` first and send the new one with the `mtimeMs` it returns.
+2. In that shell, `pip install --break-system-packages numpy opencv-python pillow rawpy pi-heif onnxruntime`. ffmpeg is also needed.
+3. The shell forgets folders and settings between calls, so write every command as one full line:
+   `cd "$HOME/mnt/FOLDER_NAME" && python3 _highlight/_kit/hl.py log --budget 80`
+4. One call may last 180 seconds at most, and only if you ask for it, so set the call's timeout to 180 seconds. Nothing keeps running after a call ends. Add `--budget 80` to `log`, `crop`, `grade`, `preview`, `render`, `goldfish` and `export`, and repeat the same line until it stops asking. Finished parts are saved.
+5. To look at a sheet, bring it over with `device_stage_files` and open the picture. To hand over a film, bring the exported copy the same way and send it.
+6. If the computer stops answering, try once more, then ask the user to wake it and open the Claude app. After that, run `status` and carry on.
+
+**Clips attached to the chat:** run `scripts/hl.py` from this skill's folder, from inside the clips folder.
+
+A new thread starts with an empty cache, so run `log` again before anything else. The plan, the brief and the finished films are safe in `_highlight/`. Tell the user at the start that a full film takes many short steps, and that the computer must stay awake with the Claude app open.
+
+Originals are read only. Each project lives in `_highlight/` beside the clips; if that folder cannot be written, use `--project`. Versions get new names, never overwrites. Check free disk space first with `df -h`, in the clips folder and in the home folder: allow about 1.5 GB for a 3 minute film with a few versions.
+
+**If `_highlight/` already exists,** run `hl.py status` first. It says what is done and what comes next. Read its `README.md` and `lessons.md` before touching anything.
+
+## Workflow
+
+### 1. Drop (Producer)
+`hl.py new . --tz America/New_York`, then `hl.py log`. Use the time zone where the event happened. Phone clips and photos store time differently, so without it they sort hours apart. Check that the "Filmed" line matches the day. Clips that arrive later are added with `hl.py new LATE_FOLDER --project EVENT_FOLDER`, then `log` again. Report what came in: clips, minutes, cameras, photos, songs. Always name unreadable files, because the user may still have a good copy, or the file may still be in the cloud. Phone clips in full colour range are converted while they are read. The originals stay as they are. If the folder listing marks clips as `cloudOnly`, tell the user how much must download, and check the free space first. Run `new` again to retry them. Folders called edit, export, render or final are skipped as finished work. If one holds raw footage, add `--include NAME`.
+
+### 2. Watch (Assistant editor)
+Open every sheet in `log/sheets/`, and `log/clips.csv`. Use `hl.py look SOURCE@10-14` for a close look at any moment. Write `log/notes.md`: the events in order, the best moments, every good smile of the hero, real laughs, and what is missing. Do not plan from the numbers alone. The best window score finds sharp and steady, not meaningful.
+
+Count the good moments. A film needs about 25 for each minute. If there are fewer, plan a shorter film and say why.
+
+### 3. Stop 1: ask who and what
+Send one message with a picture of the main people. Make it with `hl.py look CLIP1@3 CLIP2@12`, one clear moment for each person. Leave out anything the user has already told you. Identify people by clothing and ask who they are. Never guess family roles from faces.
+
+Send a second picture with it: `hl.py styles` shows three film looks (clean, warm, soft fade) on the user's own clips, next to the clip as filmed. Look at it first. If a moment is poor, name better ones: `hl.py styles CLIP1@3 CLIP2@12 CLIP3@5`.
+
+1. Who is the hero, and who are the others? How much of the film should each person get, in seconds or as a share? Save it as `seconds` or `share`. A shot with two people counts for both.
+2. What must be in, and what should stay out?
+3. Which of the three looks: 1, 2 or 3? Or what should change: warmer, more faded, deeper shadows, stronger colour? Save the answer with `hl.py styles --pick 2`, or `--set warmth=.3 fade=.5`. Pick for them only if they said that you should choose. A full render waits for it.
+4. What mood should the music have: happy, calm or nostalgic? Save it as `song_mood`.
+5. Which song, and must it play in full? Or what length? If the folder holds exactly one song, suggest it and say if it fits the mood. It still needs a yes.
+6. Is more footage coming, phone clips above all? Save it as `more_footage`, "no" or what is missing. Late clips move every cut, so wait for them if you can.
+7. Who will watch it? Before anything goes public, remind them to get consent from the people in it, above all from the parents of any child, and to check that they may use the music. A commercial song may also be muted or blocked.
+
+Save the answers in `brief.json` (fields in `references/timeline.md`). Give each key person a `tag`. If the user said to go ahead alone, state your assumptions and continue.
+
+### 4. Song (Sound)
+`hl.py song FILE`. Read the energy map. Quiet dips suit tender moments, jumps suit reveals. `--order` moves sections so the emotional peak lands near two thirds of the film. With no song, offer to write a prompt for a music tool that fits the mood, or set `sound_db` on shots with good natural sound. A film with neither is silent.
+
+**The user approves the song before the first full render.** Send them the file so they can play it. A yes is welcome at any time, and stop 2 is the last moment. After a clear yes in the chat, run `hl.py song --approve`. Never run it on your own judgment. A full render refuses to start without it, a draft does not. A new song or a new `--order` needs a new yes.
+
+The music plays under every cut at one level and fades over the last 5 seconds. If the film ends where the song ends and the song dies away by itself, that ending is kept.
+
+### 5. Timeline (Director, Editor)
+Read `references/rules.md`, then write the story in one line in `brief.json` and the shots in `timeline.csv`. Run `hl.py check`. Fix every MUST FIX. For each "look at", fix it or be able to say why it stays. It compares seconds per person with the brief. Close a big gap now, not after the render.
+
+### 6. Crop (Camera operator)
+`hl.py crop` fills blank crops for shots with one clear face. It leaves group shots wide and lists them for you to set by hand.
+
+### 7. Grade (Colorist)
+`hl.py grade`, then fix single shots with `hl.py grade --set SOURCE@IN exp=1.2 wb=.95,1,.85`. Overrides follow the moment, so renumbering shots is safe. Coloured stage light is part of the night: keep it with `wb=1,1,1`.
+
+**A face is never made lighter than it was filmed.** So a dim room stays dim. The command compares every face it finds with the original and flags any that came out lighter. Only the user can allow it: `lighten=1 exp=1.3` for one shot, or `look.lighten_faces` in `brief.json` for the film. The check covers only faces it can find. Look at small and turned faces yourself.
+
+Skin colour is only adjusted in shots with a clear face. A possible face, such as a turned head, only has its brightness protected, because plates of food can look like a face to the detector. If a shot is flagged because food, wood or leaves share the face's colour, look at it. If the food shifts, use `own=0` for that shot.
+
+The film look from stop 1 lies over every clip from every camera. To change it later, use `hl.py styles --set`, with the user's word.
+
+Then `hl.py preview`. Look at every row, first and last frame most of all.
+
+### 8. Sound checks, then stop 2: approve the plan
+Clip sound is smooth by default: it starts up to 0.8 seconds before its cut and fades slowly for up to 2.4 seconds under the next shot. Run `hl.py sound`. It measures three things:
+1. **Clip sound that ends in half a second or less.** Usually the clip runs out. Start the shot earlier in the clip, or leave its sound off.
+2. **Speech that may be cut by a fade.** Move the cut to a pause, change `sound_tail` for that shot, or set it to 0.
+3. **Every stretch of clip sound heard outside its own shot,** in `review/plan_sound.csv`. The ones with possible speech are printed. Give the user that list with film times, so they can listen for private talk. Set `sound_lead` and `sound_tail` to 0 where they want it gone.
+
+The speech check guesses. It can take noise for talk and it can miss quiet talk. You cannot hear any of it, so report the levels and say what to listen for.
+
+Show the preview sheets, now cropped and graded, and ask for a yes to the song if you do not have it. Add the story in one line, the sections with times, and seconds per person. Point out your two or three weakest shots yourself. Changing a plan takes a minute, changing a finished film takes much longer. Skip this stop only if they asked for no questions.
+
+### 9. Render, then goldfish
+`hl.py render --out v1`, then `hl.py goldfish v1`. The render repeats the three sound checks and writes `review/v1_sound.csv`. If the sheet says MISMATCH, do not trust it. It also compares faces in the finished film with the original clips. Look at each 8 second row as someone who knows nobody there: hold, soft or drop. Go through `references/rules.md` again. Fix every drop and every awkward moment, then render the next version. Only changed shots render again. Deliver the version that passed, not the first one.
+
+### 10. Deliver
+Keep the full version in `renders/` and send a copy the user can play: `hl.py export v2 --mb 24 --height 720` suits chat apps, after checking the app's current size limit. Give the length, what the film is about, seconds per person, honest limits with timecodes, and what to check by ear and eye. Always include the stretches with possible speech.
+
+Log the version in `_highlight/README.md`: date, what changed, why.
+
+## Changes after delivery
+Restate each note as an edit with timecodes, apply it to `timeline.csv`, and run steps 5 to 9 on a new version name. Stop 2 is not needed for small notes. A note about one shot is often true for others, so look for the same problem everywhere. If a note goes against the brief, update the brief.
+
+After approval, write what the notes taught in `_highlight/lessons.md`. The installed copy of this skill cannot be edited in place, so offer an updated skill with the lessons that would help any event added to `references/rules.md`.
