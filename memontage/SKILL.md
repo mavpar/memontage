@@ -41,7 +41,7 @@ Work where the footage is, because clips are large. Bring only sheets, frames an
 5. To look at a sheet, bring it over with `device_stage_files` and open the picture. To hand over a film, bring the exported copy the same way and send it.
 6. If the computer stops answering, try once more, then ask the user to wake it and open the Claude app. After that, run `status` and carry on.
 
-**Clips attached to the chat:** run `scripts/hl.py` from this skill's folder, from inside the clips folder.
+**Clips attached to the chat, or a shell that already sees both the clips and this skill, such as Claude Code:** nothing has to be copied. Go to the clips folder and run `scripts/hl.py` from this skill's folder. Without the 180 second limit, leave out `--budget`. If the packages are missing on the user's own computer, ask before you install them, and use a virtual environment (`python3 -m venv`) rather than `--break-system-packages`.
 
 A new thread starts with an empty cache, so run `log` again before anything else. The plan, the brief and the finished films are safe in `_highlight/`. Tell the user at the start that a full film takes many short steps, and that the computer must stay awake with the Claude app open.
 
@@ -77,7 +77,7 @@ Save the answers in `brief.json` (fields in `references/timeline.md`). Give each
 ### 4. Song (Sound)
 `hl.py song FILE`. Read the energy map. Quiet dips suit tender moments, jumps suit reveals. `--order` moves sections so the emotional peak lands near two thirds of the film. With no song, offer to write a prompt for a music tool that fits the mood, or set `sound_db` on shots with good natural sound. A film with neither is silent.
 
-**The user approves the song before the first full render.** Send them the file so they can play it. A yes is welcome at any time, and stop 2 is the last moment. After a clear yes in the chat, run `hl.py song --approve`. Never run it on your own judgment. A full render refuses to start without it, a draft does not. A new song or a new `--order` needs a new yes.
+**The user approves the song before the first full render.** Send them the file so they can play it. If they want the film and the song to stay in their folder, send neither: say where the files are, and let them play them there. A yes is welcome at any time, and stop 2 is the last moment. After a clear yes in the chat, run `hl.py song --approve`. Never run it on your own judgment. A full render refuses to start without it, a draft does not. A new song or a new `--order` needs a new yes.
 
 The music plays under every cut at one level and fades over the last 5 seconds. If the film ends where the song ends and the song dies away by itself, that ending is kept.
 

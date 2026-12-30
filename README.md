@@ -22,18 +22,39 @@ It is not a video editor with buttons, and it does not make videos without foota
 1. **Logs** every clip and photo: sharpness, light, faces, speech and the time it was filmed.
 2. **Asks** who is who, who should get more time, the mood of the music and the look.
 3. **Plans** the film as a simple table that you can open in a spreadsheet app.
-4. **Crops and grades** each shot, and never makes a face lighter than it was filmed.
+4. **Crops and grades** each shot. It is built to never make a face lighter than it was filmed, and it checks every face
+   it can find.
 5. **Mixes** your song with real sound from the clips, with slow fades, and checks for abrupt endings.
 6. **Shows you the plan** before the first full render.
 7. **Renders and reviews** the film, then makes a smaller copy for sharing.
 
 You bring the song. Memontage does not include or make music.
 
+### What a session looks like
+
+A shortened, made-up example:
+
+> **You:** Use Memontage to make a highlight film from this folder.
+>
+> **Claude:** 42 clips, 6 photos and one song came in. Here is a picture of the main people. Who is in the green jacket,
+> who is in the white shirt, and who should get more time? Here are also three film looks on your own clips. Which one?
+>
+> **You:** Green jacket is the graduate, about half of the film. Look 2. Happy music, use the song in the folder.
+>
+> **Claude:** Here is the plan, with every shot cropped and graded. My two weakest shots are at 0:48 and 1:32. Can I use this
+> song, and is the plan fine?
+>
+> **You:** Yes, but drop 1:32.
+>
+> **Claude:** Version 1 is ready, 2 minutes 40. I can't hear it or see it move, so please play it in full. Listen at 0:21,
+> where a voice may be cut short.
+
 ## Limits, please read
 
 - **Claude reviews still frames. It cannot hear sound and it cannot see motion.** The sound checks are measurements, not
   listening. Shaky shots, a bad cut on a beat or a word cut short can get through. Play every version in full yourself.
 - It is made for films of about one to five minutes.
+- Claude has to stay open and your computer awake while it works.
 - Face detection misses faces that are small, turned away or in the dark.
 - Faces were tested on ten made-up skin tones, from very light to very dark, and on clips from one real event. That is not
   every person in every light. Check the faces in your own film.
@@ -43,26 +64,28 @@ You bring the song. Memontage does not include or make music.
 
 ## Install
 
-You need Claude with code execution turned on, Python 3.10 or later, and [ffmpeg](https://ffmpeg.org/download.html).
+You need Claude with code execution turned on. In the Claude desktop app, Claude works in its own space on your computer and
+installs what is missing there. For Claude Code, or to try it yourself, you also need Python 3.10 or later and
+[ffmpeg](https://ffmpeg.org/download.html) (on a Mac: `brew install ffmpeg`).
 
 **1. Add the skill to Claude**
 
-- Download `memontage.skill` from the Releases page of this repository, or build it: `python3 tools/build_skill.py`.
+- Download `memontage.skill` from the [Releases page](../../releases), or build it from a copy of this repository with
+  `python3 tools/build_skill.py`. It lands in `dist/`.
 - In the Claude app, open **Plugins** in the sidebar, choose **Add**, then **Upload plugin**, and pick the file. If your
   sidebar says **Customize**, use Customize, Skills, the plus button, Create skill, Upload a skill.
 - If the app only accepts a ZIP file, rename `memontage.skill` to `memontage.zip`. It is the same file.
 - Steps in the app can change. [Claude's help page](https://support.claude.com/en/articles/12512180-use-skills-in-claude) has the latest.
 
-In Claude Code, copy the `memontage` folder into `~/.claude/skills/` instead.
+In Claude Code, copy the **inner** `memontage` folder, the one that holds `SKILL.md`, to `~/.claude/skills/memontage`. Do not
+copy the whole repository.
 
 **2. Give Claude your footage**
 
 In the Claude desktop app, start a chat and connect the folder that holds your clips. This keeps the clips on your
 computer. Attaching them to a chat works for a few small clips, but that uploads them.
 
-**3. Python tools**
-
-Claude installs these when it starts. To do it yourself: `pip install -r requirements.txt`
+In Claude Code, start it inside that folder.
 
 Only install skills you trust. Everything this one runs is in `memontage/scripts/`, and you can read it first.
 
@@ -75,22 +98,29 @@ Connect your folder and say:
 Claude stops to ask you things, then again before the first full render. After that, give notes in plain words, such as
 "more of the host" or "the cake shot is too long". Every version gets a new name, so nothing is lost.
 
-**Try it without your own footage.** This makes a small event with test patterns, no real people:
+## Try it without Claude and without your own footage
+
+This makes a 15 second film from test patterns, runs 15 checks on the way, and takes a few minutes. The film shows that
+everything works on your computer. It is not pretty, and there are no real people in it.
 
 ```
-python3 examples/make_sample_event.py sample_event
-cd sample_event
-python3 ../memontage/scripts/hl.py new . --tz America/New_York
-python3 ../memontage/scripts/hl.py log
-python3 ../memontage/scripts/hl.py status
+git clone https://github.com/mavparadeza/memontage.git
+cd memontage
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python3 tests/test_memontage.py --keep
 ```
 
-`status` always tells you the next step. To run the whole thing from start to finish: `python3 tests/test_memontage.py`
+To look at the steps one by one, make the sample event with `python3 examples/make_sample_event.py`, go into `sample_event`,
+and run `python3 ../memontage/scripts/hl.py new . --tz America/New_York`. Then `hl.py status` always tells you the next step. The choosing and planning
+between the steps is Claude's job, following `memontage/SKILL.md`.
 
 ## Privacy
 
 **What stays on your computer,** when you connect a folder in the desktop app: your original clips, photos and song, the
-project folder `_highlight/`, and every full size film. The Memontage scripts make no internet connections of their own.
+project folder `_highlight/`, and every full size film. The
+same holds for Claude Code when it runs on your computer. The Memontage scripts make no internet connections of their own.
 Face and speech detection run on your computer. They find that there is a face or a voice, not whose it is.
 
 **What Claude sees:**
@@ -98,7 +128,9 @@ Face and speech detection run on your computer. They find that there is a face o
 - Still frames from your clips and photos, on contact sheets and in previews. These show the people in them.
 - Measurements, file names, and the dates and times of filming.
 - What you type, including the names you give people.
-- Any clip, photo, song or finished film that you attach to the chat, or ask Claude to send to you in the chat.
+- **The smaller copy of the film, and the song when you are asked to approve it,** because Claude sends them to you in the
+  chat. If you don't want that, say "leave the film and the song in my folder" at the start.
+- Any clip, photo or song that you attach to the chat yourself.
 
 What Claude sees is sent to Anthropic and handled under your own account's terms and privacy settings. If a frame must not
 leave your computer, take that clip out of the folder before you start.

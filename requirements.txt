@@ -1,3 +1,5 @@
+# Tested on 30 December 2026 with numpy 2.6, opencv-python 5.1, pillow 13.0, rawpy 0.28, pi-heif 1.4, onnxruntime 1.32.
+# If a newer version causes trouble, install the one listed here.
 numpy
 opencv-python
 pillow

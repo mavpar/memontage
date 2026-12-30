@@ -21,807 +21,2618 @@
 Run inside the event folder or its _highlight folder, or add --project DIR. Long commands take --budget SECONDS and
 continue where they stopped when run again. Needs ffmpeg, numpy,
 opencv-python, pillow, rawpy, pi-heif, onnxruntime."""
-VERSION='2.5'
-import argparse,csv,hashlib,json,multiprocessing,os,re,shutil,subprocess,sys,time,threading
-from concurrent.futures import ThreadPoolExecutor,ProcessPoolExecutor,wait,FIRST_COMPLETED
+
+VERSION = '2.5.1'
+import argparse, csv, hashlib, json, multiprocessing, os, re, shutil, subprocess, sys, time, threading
+from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, wait, FIRST_COMPLETED
 from fractions import Fraction
-os.environ.setdefault('OPENCV_LOG_LEVEL','ERROR')
-import numpy as np, cv2
-HERE=os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,HERE); sys.dont_write_bytecode=True
-import look,sound; sound.H=sys.modules[__name__]
-VID={'.mp4','.mov','.mts','.m2ts','.m4v','.avi','.mkv','.mpg','.3gp','.webm','.mxf'}
-IMG={'.jpg','.jpeg','.png','.tif','.tiff','.webp'}; RAW={'.arw','.cr2','.cr3','.nef','.dng','.raf','.rw2','.orf','.heic','.heif'}; AUD={'.mp3','.wav','.m4a','.flac','.aac','.aif','.aiff'}
-COLS=['section','start','source','in','speed','zoom','cx','cy','fit','dissolve','sound_db','sound_lead','sound_tail','tags','what']
-BRIEF={"title":"","event":"","date":"","audience":"family only","story_in_one_line":"","length_seconds":180,"size":[1920,1080],"fps":"30000/1001","song_mood":"","song":"","song_approved":"","song_loudness":-16,
- "sound":{"lead":0.8,"tail":2.4,"music_end":5.0,"own_ending":"auto"},
- "title_card":{"lines":[],"side":"left","height":None,"size":1.0,"seconds":6.0,"font":""},
- "people":[{"tag":"HERO","who":"","want":"more","seconds":None,"share":""}],"more_footage":"","must_have":[],"leave_out":[],
- "look":{"skin_luma":0.535,"skin_hue":47.5,"skin_chroma":0.074,"skin_even":0.8,"grain":5,"glow":0.16,"lighten_faces":False},
- "film_look":{"name":"","warmth":0.0,"fade":0.0,"shadows":0.0,"color":0.0},
- "sensitive":"Frame faces, not chests. Cut at the collar, or go wide enough to show the whole outfit."}
-def die(m): sys.exit('STOP: '+m)
-def jload(p,d=None): return json.load(open(p)) if os.path.exists(p) else d
-def jsave(o,p): t=p+'.part'; json.dump(o,open(t,'w'),indent=1); os.replace(t,p)
-def run(c,**k): return subprocess.run(c,stdout=subprocess.PIPE,stderr=subprocess.PIPE,**k)
+
+os.environ.setdefault('OPENCV_LOG_LEVEL', 'ERROR')
+try:
+    import numpy as np, cv2
+except ImportError as e:
+    sys.exit(f'STOP: the Python package for "{e.name}" is missing. Install all of them with: pip install numpy opencv-python pillow rawpy pi-heif onnxruntime')
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.dont_write_bytecode = True
+import look, sound
+
+sound.H = sys.modules[__name__]
+VID = {'.mp4', '.mov', '.mts', '.m2ts', '.m4v', '.avi', '.mkv', '.mpg', '.3gp', '.webm', '.mxf'}
+IMG = {'.jpg', '.jpeg', '.png', '.tif', '.tiff', '.webp'}
+RAW = {'.arw', '.cr2', '.cr3', '.nef', '.dng', '.raf', '.rw2', '.orf', '.heic', '.heif'}
+AUD = {'.mp3', '.wav', '.m4a', '.flac', '.aac', '.aif', '.aiff'}
+COLS = [
+    'section',
+    'start',
+    'source',
+    'in',
+    'speed',
+    'zoom',
+    'cx',
+    'cy',
+    'fit',
+    'dissolve',
+    'sound_db',
+    'sound_lead',
+    'sound_tail',
+    'tags',
+    'what',
+]
+BRIEF = {
+    "title": "",
+    "event": "",
+    "date": "",
+    "audience": "family only",
+    "story_in_one_line": "",
+    "length_seconds": 180,
+    "size": [1920, 1080],
+    "fps": "30000/1001",
+    "song_mood": "",
+    "song": "",
+    "song_approved": "",
+    "song_loudness": -16,
+    "sound": {"lead": 0.8, "tail": 2.4, "music_end": 5.0, "own_ending": "auto"},
+    "title_card": {"lines": [], "side": "left", "height": None, "size": 1.0, "seconds": 6.0, "font": ""},
+    "people": [{"tag": "HERO", "who": "", "want": "more", "seconds": None, "share": ""}],
+    "more_footage": "",
+    "must_have": [],
+    "leave_out": [],
+    "look": {
+        "skin_luma": 0.535,
+        "skin_hue": 47.5,
+        "skin_chroma": 0.074,
+        "skin_even": 0.8,
+        "grain": 5,
+        "glow": 0.16,
+        "lighten_faces": False,
+    },
+    "film_look": {"name": "", "warmth": 0.0, "fade": 0.0, "shadows": 0.0, "color": 0.0},
+    "sensitive": "Frame faces, not chests. Cut at the collar, or go wide enough to show the whole outfit.",
+}
+
+
+def die(m):
+    sys.exit('STOP: ' + m)
+
+
+def jload(p, d=None):
+    return json.load(open(p)) if os.path.exists(p) else d
+
+
+def jsave(o, p):
+    t = p + '.part'
+    json.dump(o, open(t, 'w'), indent=1)
+    os.replace(t, p)
+
+
+def run(c, **k):
+    return subprocess.run(c, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **k)
+
+
 class Proj:
-    def __init__(s,d):
-        d=os.path.abspath(d); s.d=next((x for x in(d,os.path.join(d,'_highlight'),os.path.dirname(d)) if os.path.exists(os.path.join(x,'project.json'))),d); s.cfg=jload(os.path.join(s.d,'project.json'))
-        if s.cfg is None: die('no project.json in '+s.d+'. Run "hl.py new DROP" first, or add --project DIR.')
-        zone(s.cfg.get('tz')); s.brief={**BRIEF,**jload(s.p('brief.json'),{})}; s.look={**BRIEF['look'],**s.brief.get('look',{})}; s.snd={**BRIEF['sound'],**s.brief.get('sound',{})}; s.W,s.H=s.brief['size']; s.v2=s.cfg.get('color')==2; s.flook={**BRIEF['film_look'],**s.brief.get('film_look',{})};      # projects from before v2.4 keep their colour until grade --redo
-        s.fps=Fraction(s.brief['fps']); s.media=jload(s.p('log','media.json'),{})
-        s.cache=os.path.join(os.environ.get('HL_CACHE') or os.path.join(os.path.expanduser('~'),'.cache','highlight'),s.cfg['id']); os.makedirs(s.cache,exist_ok=True)      # one cache per project: cameras reuse file names
-    def p(s,*a): q=os.path.join(s.d,*a); os.makedirs(os.path.dirname(q),exist_ok=True); return q
-    def src(s,k):
-        if k in s.media: return s.media[k]
-        near=[q for q in s.media if k.lower() in q.lower()][:6]; die(f'"{k}" is not in the log. '+('Did you mean: '+', '.join(near)+'?' if near else 'Names are in the first column of log/clips.csv.'))
-    def name(s,k):          # Excel turns 00020 into 20
-        if k in s.media or not k.isdigit(): return k
-        q=[x for x in s.media if x.isdigit() and int(x)==int(k)]; return q[0] if len(q)==1 else k
-    def path(s,m): return os.path.normpath(os.path.join(s.d,s.cfg['root'],m['file']))
-    def song(s): f=s.brief.get('song'); return os.path.normpath(os.path.join(s.d,f)) if f else ''
-    def song_id(s): f=s.song(); return f"{s.brief['song']} ({os.path.getsize(f)} bytes)" if f and os.path.exists(f) else ''      # another song, or another edit of it, needs a new yes
-    def song_ok(s): return not s.song() or s.brief.get('song_approved')==s.song_id()
+    def __init__(s, d):
+        d = os.path.abspath(d)
+        s.d = next(
+            (
+                x
+                for x in (d, os.path.join(d, '_highlight'), os.path.dirname(d))
+                if os.path.exists(os.path.join(x, 'project.json'))
+            ),
+            d,
+        )
+        s.cfg = jload(os.path.join(s.d, 'project.json'))
+        if s.cfg is None:
+            die('no project.json in ' + s.d + '. Run "hl.py new DROP" first, or add --project DIR.')
+        zone(s.cfg.get('tz'))
+        s.brief = {**BRIEF, **jload(s.p('brief.json'), {})}
+        s.look = {**BRIEF['look'], **s.brief.get('look', {})}
+        s.snd = {**BRIEF['sound'], **s.brief.get('sound', {})}
+        s.W, s.H = s.brief['size']
+        s.v2 = s.cfg.get('color') == 2
+        s.flook = {**BRIEF['film_look'], **s.brief.get('film_look', {})}
+        # projects from before v2.4 keep their colour until grade --redo
+        s.fps = Fraction(s.brief['fps'])
+        s.media = jload(s.p('log', 'media.json'), {})
+        s.cache = os.path.join(
+            os.environ.get('HL_CACHE') or os.path.join(os.path.expanduser('~'), '.cache', 'highlight'), s.cfg['id']
+        )
+        os.makedirs(s.cache, exist_ok=True)  # one cache per project: cameras reuse file names
+
+    def p(s, *a):
+        q = os.path.join(s.d, *a)
+        os.makedirs(os.path.dirname(q), exist_ok=True)
+        return q
+
+    def src(s, k):
+        if k in s.media:
+            return s.media[k]
+        near = [q for q in s.media if k.lower() in q.lower()][:6]
+        die(
+            f'"{k}" is not in the log. '
+            + ('Did you mean: ' + ', '.join(near) + '?' if near else 'Names are in the first column of log/clips.csv.')
+        )
+
+    def name(s, k):  # Excel turns 00020 into 20
+        if k in s.media or not k.isdigit():
+            return k
+        q = [x for x in s.media if x.isdigit() and int(x) == int(k)]
+        return q[0] if len(q) == 1 else k
+
+    def path(s, m):
+        return os.path.normpath(os.path.join(s.d, s.cfg['root'], m['file']))
+
+    def song(s):
+        f = s.brief.get('song')
+        return os.path.normpath(os.path.join(s.d, f)) if f else ''
+
+    def song_id(s):
+        f = s.song()
+        return (
+            f"{s.brief['song']} ({os.path.getsize(f)} bytes)" if f and os.path.exists(f) else ''
+        )  # another song, or another edit of it, needs a new yes
+
+    def song_ok(s):
+        return not s.song() or s.brief.get('song_approved') == s.song_id()
+
+
 def ts(v):
-    v=str(v).strip()
-    if ':' in v: a=v.split(':'); return sum(float(x)*60**i for i,x in enumerate(reversed(a)))
+    v = str(v).strip()
+    if ':' in v:
+        a = v.split(':')
+        return sum(float(x) * 60**i for i, x in enumerate(reversed(a)))
     return float(v)
-def mmss(t): return '%d:%04.1f'%(t//60,t%60)
+
+
+def mmss(t):
+    return '%d:%04.1f' % (t // 60, t % 60)
+
+
 # ---------- probe ----------
-def heic():       # pi-heif only reads. pillow-heif also carries a GPL encoder that is not needed here, so it is only the fallback
-    try: import pi_heif as h
-    except ImportError: import pillow_heif as h
+def heic():  # pi-heif only reads. pillow-heif also carries a GPL encoder that is not needed here, so it is only the fallback
+    try:
+        import pi_heif as h
+    except ImportError:
+        import pillow_heif as h
     h.register_heif_opener()
+
+
 def probe(f):
-    ext=os.path.splitext(f)[1].lower(); st=os.stat(f); o=dict(kind='still' if ext in IMG|RAW else 'video' if ext in VID else 'song',size=st.st_size,taken=st.st_mtime)
-    if o['kind']=='still':
-        o['cam']=os.path.basename(os.path.dirname(f))
+    ext = os.path.splitext(f)[1].lower()
+    st = os.stat(f)
+    o = dict(
+        kind='still' if ext in IMG | RAW else 'video' if ext in VID else 'song', size=st.st_size, taken=st.st_mtime
+    )
+    if o['kind'] == 'still':
+        o['cam'] = os.path.basename(os.path.dirname(f))
         try:
             from PIL import Image
-            if ext in('.heic','.heif'): heic()
-            im=Image.open(f); e=im.getexif(); o['cam']=str(e.get(272) or o['cam']).strip('\0 '); w,h=im.size; o.update({} if ext in RAW else dict(w=h,h=w) if e.get(274,1) in(5,6,7,8) else dict(w=w,h=h)); d=e.get_ifd(0x8769).get(36867) or e.get(306)
-            if d: o['taken']=time.mktime(time.strptime(d[:19],'%Y:%m:%d %H:%M:%S'))
-        except Exception: pass
+
+            if ext in ('.heic', '.heif'):
+                heic()
+            im = Image.open(f)
+            e = im.getexif()
+            o['cam'] = str(e.get(272) or o['cam']).strip('\0 ')
+            w, h = im.size
+            o.update({} if ext in RAW else dict(w=h, h=w) if e.get(274, 1) in (5, 6, 7, 8) else dict(w=w, h=h))
+            d = e.get_ifd(0x8769).get(36867) or e.get(306)
+            if d:
+                o['taken'] = time.mktime(time.strptime(d[:19], '%Y:%m:%d %H:%M:%S'))
+        except Exception:
+            pass
         return o
-    q=run(['ffprobe','-v','error','-print_format','json','-show_format','-show_streams',f]); j=json.loads(q.stdout or b'{}'); S=j.get('streams',[]); v=next((x for x in S if x['codec_type']=='video' and not x.get('disposition',{}).get('attached_pic')),None)
-    o['dur']=float(j.get('format',{}).get('duration') or 0); au=[x for x in S if x['codec_type']=='audio']; o['audio']=bool(au); o.update(dict(adur=float(au[0]['duration'])) if au and au[0].get('duration') else {})
-    if o['kind']=='video':
-        if not v or o['dur']<.2: return (q.stderr.decode().strip().splitlines() or ['no picture inside'])[0][-160:]
-        w,h=v['width'],v['height']; rot=next((abs(int(float(q['rotation']))) for q in v.get('side_data_list',[]) if 'rotation' in q),abs(int(v.get('tags',{}).get('rotate',0))))
-        o['w'],o['h']=(h,w) if rot%180==90 else (w,h); o['fps']=round(float(Fraction(v['avg_frame_rate'])) if v['avg_frame_rate']!='0/0' else 30.,3)
-        if 'field_order' in v and v['field_order'] in('tt','bb','tb','bt'): o['interlaced']=True
-        if v.get('color_transfer') in('arib-std-b67','smpte2084'): o['hdr']=v['color_transfer']
-        o['full']=[v.get('color_space','') or '',v.get('color_primaries','') or ''] if v.get('color_range')=='pc' or v.get('pix_fmt','').startswith('yuvj') else None
-        o['cam']=(j['format'].get('tags',{}).get('com.apple.quicktime.model') or os.path.basename(os.path.dirname(f)))
-        t={**v.get('tags',{}),**j['format'].get('tags',{})}.get('creation_time')
+    q = run(['ffprobe', '-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', f])
+    j = json.loads(q.stdout or b'{}')
+    S = j.get('streams', [])
+    v = next((x for x in S if x['codec_type'] == 'video' and not x.get('disposition', {}).get('attached_pic')), None)
+    o['dur'] = float(j.get('format', {}).get('duration') or 0)
+    au = [x for x in S if x['codec_type'] == 'audio']
+    o['audio'] = bool(au)
+    o.update(dict(adur=float(au[0]['duration'])) if au and au[0].get('duration') else {})
+    if o['kind'] == 'video':
+        if not v or o['dur'] < 0.2:
+            return (q.stderr.decode().strip().splitlines() or ['no picture inside'])[0][-160:]
+        w, h = v['width'], v['height']
+        rot = next(
+            (abs(int(float(q['rotation']))) for q in v.get('side_data_list', []) if 'rotation' in q),
+            abs(int(v.get('tags', {}).get('rotate', 0))),
+        )
+        o['w'], o['h'] = (h, w) if rot % 180 == 90 else (w, h)
+        o['fps'] = round(float(Fraction(v['avg_frame_rate'])) if v['avg_frame_rate'] != '0/0' else 30.0, 3)
+        if 'field_order' in v and v['field_order'] in ('tt', 'bb', 'tb', 'bt'):
+            o['interlaced'] = True
+        if v.get('color_transfer') in ('arib-std-b67', 'smpte2084'):
+            o['hdr'] = v['color_transfer']
+        o['full'] = (
+            [v.get('color_space', '') or '', v.get('color_primaries', '') or '']
+            if v.get('color_range') == 'pc' or v.get('pix_fmt', '').startswith('yuvj')
+            else None
+        )
+        o['cam'] = j['format'].get('tags', {}).get('com.apple.quicktime.model') or os.path.basename(os.path.dirname(f))
+        t = {**v.get('tags', {}), **j['format'].get('tags', {})}.get('creation_time')
         if t:
             try:
-                import calendar; o['taken']=calendar.timegm(time.strptime(t[:19],'%Y-%m-%dT%H:%M:%S'))
-            except ValueError: pass
+                import calendar
+
+                o['taken'] = calendar.timegm(time.strptime(t[:19], '%Y-%m-%dT%H:%M:%S'))
+            except ValueError:
+                pass
     return o
-DONE={'edit','edits','export','exports','render','renders','final','finals','output','outputs','proxy','proxies'}
-def zone(z):          # phone video stores UTC and photos store local time, so without the event's zone they sort hours apart
+
+
+DONE = {
+    'edit',
+    'edits',
+    'export',
+    'exports',
+    'render',
+    'renders',
+    'final',
+    'finals',
+    'output',
+    'outputs',
+    'proxy',
+    'proxies',
+}
+
+
+def zone(z):  # phone video stores UTC and photos store local time, so without the event's zone they sort hours apart
     if z:
-        try: import zoneinfo; zoneinfo.ZoneInfo(z)
-        except Exception: die(f'"{z}" is not a time zone name. Example: America/New_York')
-        os.environ['TZ']=z; hasattr(time,'tzset') and time.tzset()
+        try:
+            import zoneinfo
+
+            zoneinfo.ZoneInfo(z)
+        except Exception:
+            die(f'"{z}" is not a time zone name. Example: America/New_York')
+        os.environ['TZ'] = z
+        hasattr(time, 'tzset') and time.tzset()
+
+
 def cmd_new(a):
-    drops=[os.path.abspath(os.path.expanduser(x)) for x in a.drop]
+    drops = [os.path.abspath(os.path.expanduser(x)) for x in a.drop]
     for x in drops:
-        if not os.path.exists(x): die('not found: '+x)
-    base=drops[0] if os.path.isdir(drops[0]) else os.path.dirname(drops[0]); d=os.path.abspath(a.project or base)
-    if not os.path.exists(os.path.join(d,'project.json')) and os.path.basename(d)!='_highlight' and (not a.project or os.path.isdir(d) and os.listdir(d)): d=os.path.join(d,'_highlight')      # pointing at the event folder finds the project inside it
-    os.makedirs(d,exist_ok=True); had=(jload(os.path.join(d,'project.json')) or {}).get('tz'); zone(a.tz or had)
-    cfg=jload(os.path.join(d,'project.json')) or dict(id=hashlib.md5(f'{d}{time.time()}'.encode()).hexdigest()[:10],root=os.path.relpath(os.path.commonpath([x if os.path.isdir(x) else os.path.dirname(x) for x in drops]),d),drops=[],made=time.strftime('%Y-%m-%d'),color=2); root=os.path.normpath(os.path.join(d,cfg['root'])); F=[]      # paths are kept relative, so the event folder can move
-    cfg['tz']=a.tz or had; left={}
+        if not os.path.exists(x):
+            die('not found: ' + x)
+    base = drops[0] if os.path.isdir(drops[0]) else os.path.dirname(drops[0])
+    d = os.path.abspath(a.project or base)
+    if (
+        not os.path.exists(os.path.join(d, 'project.json'))
+        and os.path.basename(d) != '_highlight'
+        and (not a.project or os.path.isdir(d) and os.listdir(d))
+    ):
+        d = os.path.join(d, '_highlight')  # pointing at the event folder finds the project inside it
+    os.makedirs(d, exist_ok=True)
+    had = (jload(os.path.join(d, 'project.json')) or {}).get('tz')
+    zone(a.tz or had)
+    cfg = jload(os.path.join(d, 'project.json')) or dict(
+        id=hashlib.md5(f'{d}{time.time()}'.encode()).hexdigest()[:10],
+        root=os.path.relpath(os.path.commonpath([x if os.path.isdir(x) else os.path.dirname(x) for x in drops]), d),
+        drops=[],
+        made=time.strftime('%Y-%m-%d'),
+        color=2,
+    )
+    root = os.path.normpath(os.path.join(d, cfg['root']))
+    F = []  # paths are kept relative, so the event folder can move
+    cfg['tz'] = a.tz or had
+    left = {}
     for x in drops:
-        if os.path.isfile(x): F.append(x); continue
-        for r,ds,fs in os.walk(x):
-            ds[:]=sorted(q for q in ds if q[0] not in '._' and not os.path.exists(os.path.join(r,q,'project.json')) and q not in a.skip)
-            for q in [q for q in ds if q.lower() in DONE and q not in a.include]: ds.remove(q); left[os.path.relpath(os.path.join(r,q),x)]=sum(os.path.splitext(f)[1].lower() in VID|IMG|RAW for _,_,g in os.walk(os.path.join(r,q)) for f in g)
-            F+=[os.path.join(r,f) for f in sorted(fs) if f[0]!='.']
-    F=[f for f in dict.fromkeys(F) if os.path.splitext(f)[1].lower() in VID|IMG|RAW|AUD]
-    if not F: die('no video, photo or music files found in '+', '.join(drops)+(f". Skipped: {', '.join(left)}. Add --include NAME to use one" if left else ''))
-    old=jload(os.path.join(d,'log','media.json'),{}); again=[k for k,m in old.items() if m.pop('bad',None)]
-    if a.tz and a.tz!=had:
+        if os.path.isfile(x):
+            F.append(x)
+            continue
+        for r, ds, fs in os.walk(x):
+            ds[:] = sorted(
+                q
+                for q in ds
+                if q[0] not in '._' and not os.path.exists(os.path.join(r, q, 'project.json')) and q not in a.skip
+            )
+            for q in [q for q in ds if q.lower() in DONE and q not in a.include]:
+                ds.remove(q)
+                left[os.path.relpath(os.path.join(r, q), x)] = sum(
+                    os.path.splitext(f)[1].lower() in VID | IMG | RAW
+                    for _, _, g in os.walk(os.path.join(r, q))
+                    for f in g
+                )
+            F += [os.path.join(r, f) for f in sorted(fs) if f[0] != '.']
+    F = [f for f in dict.fromkeys(F) if os.path.splitext(f)[1].lower() in VID | IMG | RAW | AUD]
+    if not F:
+        die(
+            'no video, photo or music files found in '
+            + ', '.join(drops)
+            + (f". Skipped: {', '.join(left)}. Add --include NAME to use one" if left else '')
+        )
+    old = jload(os.path.join(d, 'log', 'media.json'), {})
+    again = [k for k, m in old.items() if m.pop('bad', None)]
+    if a.tz and a.tz != had:
         for m in old.values():
-            if m['kind']=='still' and os.path.exists(os.path.join(root,m['file'])): m['taken']=probe(os.path.join(root,m['file']))['taken']
-    have={m['file']:k for k,m in old.items()}; M=dict(old); new=sorted((f for f in F if os.path.relpath(f,root) not in have),key=lambda f:os.path.splitext(f)[1].lower() in RAW); bad=[]; twins=[]; live=[]; stem=lambda f:os.path.splitext(f)[0]; heic={stem(f) for f in F if os.path.splitext(f)[1].lower() in IMG|RAW}
-    with ThreadPoolExecutor(8) as ex: P=list(ex.map(probe,new))
-    for f,o in zip(new,P):
-        if isinstance(o,str): bad.append(f+': '+o); continue
-        rel=os.path.relpath(f,root); k=stem(os.path.basename(f)); ext=os.path.splitext(f)[1].lower()
-        if ext in RAW and k in M and M[k]['kind']=='still' and (stem(M[k]['file'])==stem(rel) or abs(M[k]['taken']-o['taken'])<2): twins.append(k); continue      # RAW or HEIC twin of a JPEG
-        if ext=='.mov' and stem(f) in heic and o.get('dur',9)<4 and f not in drops: live.append(k); continue      # the moving half of an iPhone Live Photo
-        q=os.path.normpath(f).split(os.sep); n=1
-        while k in M: n+=1; k='/'.join(q[-n:])          # same name on another card: add folders until it is unique, never replace
-        o['file']=rel; M[k]=o
-    os.makedirs(os.path.join(d,'log'),exist_ok=True); jsave(M,os.path.join(d,'log','media.json')); cfg['drops']=list(dict.fromkeys(cfg['drops']+[os.path.relpath(x,d) for x in drops])); jsave(cfg,os.path.join(d,'project.json'))
-    if not os.path.exists(os.path.join(d,'brief.json')):       # film speed follows the footage: 25 fps clips in a 29.97 film judder
-        c={}
+            if m['kind'] == 'still' and os.path.exists(os.path.join(root, m['file'])):
+                m['taken'] = probe(os.path.join(root, m['file']))['taken']
+    have = {m['file']: k for k, m in old.items()}
+    M = dict(old)
+    new = sorted(
+        (f for f in F if os.path.relpath(f, root) not in have), key=lambda f: os.path.splitext(f)[1].lower() in RAW
+    )
+    bad = []
+    twins = []
+    live = []
+    stem = lambda f: os.path.splitext(f)[0]
+    heic = {stem(f) for f in F if os.path.splitext(f)[1].lower() in IMG | RAW}
+    with ThreadPoolExecutor(8) as ex:
+        P = list(ex.map(probe, new))
+    for f, o in zip(new, P):
+        if isinstance(o, str):
+            bad.append(f + ': ' + o)
+            continue
+        rel = os.path.relpath(f, root)
+        k = stem(os.path.basename(f))
+        ext = os.path.splitext(f)[1].lower()
+        if (
+            ext in RAW
+            and k in M
+            and M[k]['kind'] == 'still'
+            and (stem(M[k]['file']) == stem(rel) or abs(M[k]['taken'] - o['taken']) < 2)
+        ):
+            twins.append(k)
+            continue  # RAW or HEIC twin of a JPEG
+        if ext == '.mov' and stem(f) in heic and o.get('dur', 9) < 4 and f not in drops:
+            live.append(k)
+            continue  # the moving half of an iPhone Live Photo
+        q = os.path.normpath(f).split(os.sep)
+        n = 1
+        while k in M:
+            n += 1
+            k = '/'.join(q[-n:])  # same name on another card: add folders until it is unique, never replace
+        o['file'] = rel
+        M[k] = o
+    os.makedirs(os.path.join(d, 'log'), exist_ok=True)
+    jsave(M, os.path.join(d, 'log', 'media.json'))
+    cfg['drops'] = list(dict.fromkeys(cfg['drops'] + [os.path.relpath(x, d) for x in drops]))
+    jsave(cfg, os.path.join(d, 'project.json'))
+    if not os.path.exists(
+        os.path.join(d, 'brief.json')
+    ):  # film speed follows the footage: 25 fps clips in a 29.97 film judder
+        c = {}
         for m in M.values():
-            if m['kind']=='video': q='25' if any(abs(m['fps']-x)<.1 for x in(25,50,100)) else '24000/1001' if abs(m['fps']-24)<.1 else '30000/1001'; c[q]=c.get(q,0)+m['dur']
-        jsave({**BRIEF,'fps':max(c,key=c.get) if c else BRIEF['fps']},os.path.join(d,'brief.json'))
-    n=lambda k:[m for m in M.values() if m['kind']==k]; V=n('video'); print(f"Project: {d}\n{len(V)} videos ({sum(m['dur'] for m in V)/60:.0f} min), {len(n('still'))} photos, {len(n('song'))} songs. New this time: {len(new)-len(bad)-len(twins)-len(live)}")
-    if twins: print(f'   {len(twins)} RAW or HEIC copies skipped, the JPEG is used')
-    if live: print(f'   {len(live)} Live Photo clips skipped. To use one, run new again with that .MOV file')
-    cams={}
-    for m in V: c=f"{m['cam']} {m['w']}x{m['h']} {m['fps']:g}fps"+(' HDR' if m.get('hdr') else ''); cams[c]=cams.get(c,0)+1
-    for c,k in sorted(cams.items(),key=lambda x:-x[1]): print('  ',k,'x',c)
-    for b in bad: print('   UNREADABLE, tell the user:',b)
-    for q,c in left.items(): print(f'   Skipped folder "{q}" ({c} files), it looks like finished work. If it is raw footage, run new again with --include "{os.path.basename(q)}"')
-    if again: print('   Will try again, unreadable last time:',', '.join(again))
-    W=sorted(m['taken'] for m in M.values() if m['kind']!='song'); f=lambda s:time.strftime('%Y-%m-%d %H:%M',time.localtime(s)); W and print(f"Filmed {f(W[0])} to {f(W[-1])}, time zone {cfg['tz'] or 'NOT SET. Photos and phone clips may sort hours apart. Run new again with --tz, for example --tz America/New_York'}")
+            if m['kind'] == 'video':
+                q = (
+                    '25'
+                    if any(abs(m['fps'] - x) < 0.1 for x in (25, 50, 100))
+                    else '24000/1001' if abs(m['fps'] - 24) < 0.1 else '30000/1001'
+                )
+                c[q] = c.get(q, 0) + m['dur']
+        jsave({**BRIEF, 'fps': max(c, key=c.get) if c else BRIEF['fps']}, os.path.join(d, 'brief.json'))
+    n = lambda k: [m for m in M.values() if m['kind'] == k]
+    V = n('video')
+    print(
+        f"Project: {d}\n{len(V)} videos ({sum(m['dur'] for m in V)/60:.0f} min), {len(n('still'))} photos, {len(n('song'))} songs. New this time: {len(new)-len(bad)-len(twins)-len(live)}"
+    )
+    if twins:
+        print(f'   {len(twins)} RAW or HEIC copies skipped, the JPEG is used')
+    if live:
+        print(f'   {len(live)} Live Photo clips skipped. To use one, run new again with that .MOV file')
+    cams = {}
+    for m in V:
+        c = f"{m['cam']} {m['w']}x{m['h']} {m['fps']:g}fps" + (' HDR' if m.get('hdr') else '')
+        cams[c] = cams.get(c, 0) + 1
+    for c, k in sorted(cams.items(), key=lambda x: -x[1]):
+        print('  ', k, 'x', c)
+    for b in bad:
+        print('   UNREADABLE, tell the user:', b)
+    for q, c in left.items():
+        print(
+            f'   Skipped folder "{q}" ({c} files), it looks like finished work. If it is raw footage, run new again with --include "{os.path.basename(q)}"'
+        )
+    if again:
+        print('   Will try again, unreadable last time:', ', '.join(again))
+    W = sorted(m['taken'] for m in M.values() if m['kind'] != 'song')
+    f = lambda s: time.strftime('%Y-%m-%d %H:%M', time.localtime(s))
+    W and print(
+        f"Filmed {f(W[0])} to {f(W[-1])}, time zone {cfg['tz'] or 'NOT SET. Photos and phone clips may sort hours apart. Run new again with --tz, for example --tz America/New_York'}"
+    )
     print('Next: hl.py log')
+
+
 # ---------- log ----------
-_D=None
-SURE=.88            # food, wheels and stones score up to about .85 and are often as wide as tall. Clear faces score .88 or more. Measured on real footage
-def faces(im,minw=18,sure=False):
+_D = None
+SURE = 0.88  # food, wheels and stones score up to about .85 and are often as wide as tall. Clear faces score .88 or more. Measured on real footage
+
+
+def faces(im, minw=18, sure=False):
     global _D
-    if _D is None: _D=cv2.FaceDetectorYN.create(os.path.join(HERE,'face_model.onnx'),'',(320,320),.6)
-    h,w=im.shape[:2]; _D.setInputSize((w,h)); _,F=_D.detect(im); return [] if F is None else [[*(q[:4]/np.array([w,h,w,h])).round(4).tolist(),round(float(np.hypot(q[10]-q[12],q[11]-q[13])/q[2]),2)] for q in F if q[2]>=minw and (not sure or q[14]>=SURE and q[3]>=1.05*q[2])]
-def still(P,m,maxw=4200):
-    f=P.path(m); ext=os.path.splitext(f)[1].lower()
+    if _D is None:
+        _D = cv2.FaceDetectorYN.create(os.path.join(HERE, 'face_model.onnx'), '', (320, 320), 0.6)
+    h, w = im.shape[:2]
+    _D.setInputSize((w, h))
+    _, F = _D.detect(im)
+    return (
+        []
+        if F is None
+        else [
+            [
+                *(q[:4] / np.array([w, h, w, h])).round(4).tolist(),
+                round(float(np.hypot(q[10] - q[12], q[11] - q[13]) / q[2]), 2),
+            ]
+            for q in F
+            if q[2] >= minw and (not sure or q[14] >= SURE and q[3] >= 1.05 * q[2])
+        ]
+    )
+
+
+def still(P, m, maxw=4200):
+    f = P.path(m)
+    ext = os.path.splitext(f)[1].lower()
     if ext in RAW:
-        j=os.path.join(P.cache,'raw_'+hashlib.md5(f.encode()).hexdigest()[:10]+'.jpg')
+        j = os.path.join(P.cache, 'raw_' + hashlib.md5(f.encode()).hexdigest()[:10] + '.jpg')
         if not os.path.exists(j):
-            if ext in('.heic','.heif'):
-                if shutil.which('sips'): run(['sips','-s','format','jpeg',f,'--out',j])
+            if ext in ('.heic', '.heif'):
+                if shutil.which('sips'):
+                    run(['sips', '-s', 'format', 'jpeg', f, '--out', j])
                 else:
                     try:
-                        heic(); from PIL import Image; q=Image.open(f); q.convert('RGB').save(j,quality=94,icc_profile=q.info.get('icc_profile'))
-                    except ImportError: die('HEIC photos need "pip install pi-heif" here, or export them as JPEG.')
+                        heic()
+                        from PIL import Image
+
+                        q = Image.open(f)
+                        q.convert('RGB').save(j, quality=94, icc_profile=q.info.get('icc_profile'))
+                    except ImportError:
+                        die('HEIC photos need "pip install pi-heif" here, or export them as JPEG.')
             else:
                 try:
-                    import rawpy; cv2.imwrite(j,rawpy.imread(f).postprocess(use_camera_wb=True)[:,:,::-1],[1,94])
-                except ImportError:       # no RAW developer: use the largest preview the camera stored inside the file
-                    b=open(f,'rb').read(); best=b''
-                    for q in re.finditer(b'\xff\xd8\xff',b):
-                        e=b.find(b'\xff\xd9',q.start())
-                        while 0<e and e-q.start()<200000 and b.find(b'\xff\xd9',e+2)>0: e=b.find(b'\xff\xd9',e+2)
-                        if e>0 and e-q.start()>len(best): best=b[q.start():e+2]
-                    if not best: raise ValueError('cannot read this RAW file. Run "pip install rawpy" or export a JPEG')
-                    open(j,'wb').write(best)
-        f=j
-    im=cv2.imread(f)
-    if im is None: raise ValueError('cannot read this photo')
-    try:                      # iPhone photos are Display P3; without this they look slightly dull
-        from PIL import Image,ImageCms; import io
-        icc=Image.open(f).info.get('icc_profile')
-        if icc and b's\0R\0G\0B' not in icc and b'sRGB' not in icc: im=np.array(ImageCms.profileToProfile(Image.fromarray(im[:,:,::-1]),ImageCms.ImageCmsProfile(io.BytesIO(icc)),ImageCms.createProfile('sRGB')))[:,:,::-1].copy()
-    except Exception: pass
-    if im.shape[1]>maxw: im=cv2.resize(im,None,fx=maxw/im.shape[1],fy=maxw/im.shape[1],interpolation=cv2.INTER_AREA)
+                    import rawpy
+
+                    cv2.imwrite(j, rawpy.imread(f).postprocess(use_camera_wb=True)[:, :, ::-1], [1, 94])
+                except ImportError:  # no RAW developer: use the largest preview the camera stored inside the file
+                    b = open(f, 'rb').read()
+                    best = b''
+                    for q in re.finditer(b'\xff\xd8\xff', b):
+                        e = b.find(b'\xff\xd9', q.start())
+                        while 0 < e and e - q.start() < 200000 and b.find(b'\xff\xd9', e + 2) > 0:
+                            e = b.find(b'\xff\xd9', e + 2)
+                        if e > 0 and e - q.start() > len(best):
+                            best = b[q.start() : e + 2]
+                    if not best:
+                        raise ValueError('cannot read this RAW file. Run "pip install rawpy" or export a JPEG')
+                    open(j, 'wb').write(best)
+        f = j
+    im = cv2.imread(f)
+    if im is None:
+        raise ValueError('cannot read this photo')
+    try:  # iPhone photos are Display P3; without this they look slightly dull
+        from PIL import Image, ImageCms
+        import io
+
+        icc = Image.open(f).info.get('icc_profile')
+        if icc and b's\0R\0G\0B' not in icc and b'sRGB' not in icc:
+            im = np.array(
+                ImageCms.profileToProfile(
+                    Image.fromarray(im[:, :, ::-1]),
+                    ImageCms.ImageCmsProfile(io.BytesIO(icc)),
+                    ImageCms.createProfile('sRGB'),
+                )
+            )[:, :, ::-1].copy()
+    except Exception:
+        pass
+    if im.shape[1] > maxw:
+        im = cv2.resize(im, None, fx=maxw / im.shape[1], fy=maxw / im.shape[1], interpolation=cv2.INTER_AREA)
     return im
-def develop(P,M):      # RAW developing stays in the main process, its library can hang inside worker processes
-    B={}
+
+
+def develop(P, M):  # RAW developing stays in the main process, its library can hang inside worker processes
+    B = {}
     for m in M:
-        if m['kind']=='still' and os.path.splitext(m['file'])[1].lower() in RAW:
-            try: still(P,m)
-            except Exception as e: B[m['file']]=str(e)[:120]
+        if m['kind'] == 'still' and os.path.splitext(m['file'])[1].lower() in RAW:
+            try:
+                still(P, m)
+            except Exception as e:
+                B[m['file']] = str(e)[:120]
     return B
-_Z=None
-def pre_vf(m,small='',hdr=True):      # interlace first, then shrink, then phone HDR: converting full 4K frames is about six times slower
+
+
+_Z = None
+
+
+def pre_vf(
+    m, small='', hdr=True
+):  # interlace first, then shrink, then phone HDR: converting full 4K frames is about six times slower
     global _Z
-    v=[]
-    if m.get('interlaced'): v.append('yadif=1')
-    if small: v.append(small)
-    if not hdr: return v
+    v = []
+    if m.get('interlaced'):
+        v.append('yadif=1')
+    if small:
+        v.append(small)
+    if not hdr:
+        return v
     if m.get('hdr') or m.get('full'):
-        if _Z is None: _Z=b' zscale ' in run(['ffmpeg','-hide_banner','-filters']).stdout
-        if m.get('full') and not m.get('hdr'):       # full range (and often P3 colour) into the same standard as camera clips, while reading. The original is not touched
-            cs,pr=m['full']; mt='709' if cs=='bt709' else '2020_ncl' if cs.startswith('bt2020') else '170m'; pi={'smpte432':'smpte432','bt2020':'2020'}.get(pr)
-            if _Z and pi: v.append(f'zscale=rin=full:min={mt}:tin=709:pin={pi}:r=limited:m=709:t=709:p=709,format=yuv420p')
-            else: v.append(f"scale=in_range=full:out_range=limited:in_color_matrix={'bt709' if mt=='709' else 'bt2020' if mt[:4]=='2020' else 'bt601'}:out_color_matrix=bt709,format=yuv420p")
+        if _Z is None:
+            _Z = b' zscale ' in run(['ffmpeg', '-hide_banner', '-filters']).stdout
+        if m.get('full') and not m.get(
+            'hdr'
+        ):  # full range (and often P3 colour) into the same standard as camera clips, while reading. The original is not touched
+            cs, pr = m['full']
+            mt = '709' if cs == 'bt709' else '2020_ncl' if cs.startswith('bt2020') else '170m'
+            pi = {'smpte432': 'smpte432', 'bt2020': '2020'}.get(pr)
+            if _Z and pi:
+                v.append(f'zscale=rin=full:min={mt}:tin=709:pin={pi}:r=limited:m=709:t=709:p=709,format=yuv420p')
+            else:
+                v.append(
+                    f"scale=in_range=full:out_range=limited:in_color_matrix={'bt709' if mt=='709' else 'bt2020' if mt[:4]=='2020' else 'bt601'}:out_color_matrix=bt709,format=yuv420p"
+                )
             v.append('setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709')
-        elif _Z: v.append('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p')
+        elif _Z:
+            v.append(
+                'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p'
+            )
     return v
-def seek(P,m,t):    # AVCHD cameras need a run-up to decode cleanly
-    pre=6. if m['file'].lower().endswith(('.mts','.m2ts')) else 1.; a=max(0,t-pre); return ['-ss',f'{a:.4f}','-i',P.path(m)],t-a
-LF=12
-def shake_of(D):    # D: 1920-wide pixel moves per frame at LF fps; returns high-passed path
-    X=np.cumsum(D,0); s=LF*.35; r=int(3*s); k=np.exp(-.5*(np.arange(-r,r+1)/s)**2); k/=k.sum(); return np.stack([c-np.convolve(np.pad(c,r,mode='edge'),k,'valid') for c in X.T],1)
-PART=10             # seconds. Long clips are logged in parts and each part is saved, so a call that is cut off can be repeated
-def nparts(m): return max(1,int(np.ceil((m['dur']-.5)/PART)))
-def pfile(P,k,j): return os.path.join(tdir(P,k),f'part_{j:04d}.json')
+
+
+def seek(P, m, t):  # AVCHD cameras need a run-up to decode cleanly
+    pre = 6.0 if m['file'].lower().endswith(('.mts', '.m2ts')) else 1.0
+    a = max(0, t - pre)
+    return ['-ss', f'{a:.4f}', '-i', P.path(m)], t - a
+
+
+LF = 12
+
+
+def shake_of(D):  # D: 1920-wide pixel moves per frame at LF fps; returns high-passed path
+    X = np.cumsum(D, 0)
+    s = LF * 0.35
+    r = int(3 * s)
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) / s) ** 2)
+    k /= k.sum()
+    return np.stack([c - np.convolve(np.pad(c, r, mode='edge'), k, 'valid') for c in X.T], 1)
+
+
+PART = 10  # seconds. Long clips are logged in parts and each part is saved, so a call that is cut off can be repeated
+
+
+def nparts(m):
+    return max(1, int(np.ceil((m['dur'] - 0.5) / PART)))
+
+
+def pfile(P, k, j):
+    return os.path.join(tdir(P, k), f'part_{j:04d}.json')
+
+
 def log_part(a):
-    P,k,m,j=a; out=tdir(P,k); os.makedirs(out,exist_ok=True); w=640; h=int(round(w*m['h']/m['w']/2)*2); cv2.setNumThreads(1); s,o=seek(P,m,j*PART); last=j==nparts(m)-1; L=PART+(1 if last else 0); lim=L*LF
-    p=subprocess.Popen(['ffmpeg','-v','quiet','-threads','2']+s+['-an','-t',f'{o+L:.3f}','-vf',','.join([f'trim=start={o:.4f}','setpts=PTS-STARTPTS']+pre_vf(m,f'fps={LF},scale={w}:{h}')),'-f','rawvideo','-pix_fmt','bgr24','-'],stdout=subprocess.PIPE,bufsize=w*h*6); D=[];F=[];prev=None;i=0; win=None; n=w*h*3
-    while i<lim:
-        b=p.stdout.read(n)
-        if len(b)<n: break
-        f=np.frombuffer(b,np.uint8).reshape(h,w,3); g=cv2.resize(cv2.cvtColor(f,cv2.COLOR_BGR2GRAY),(w//2,h//2),interpolation=cv2.INTER_AREA).astype(np.float32)
-        if win is None: win=cv2.createHanningWindow((g.shape[1],g.shape[0]),cv2.CV_32F)
-        D.append((0,0) if prev is None else tuple(v*1920/(w/2) for v in cv2.phaseCorrelate(prev,g,win)[0])); prev=g
-        if i%(LF//2)==0:
-            q=faces(f); big=max(q,key=lambda z:z[3]) if q else None; roi=g if big is None else g[int(max(0,big[1])*h/2):int((big[1]+big[3])*h/2)+1,int(max(0,big[0])*w/2):int((big[0]+big[2])*w/2)+1]
-            F.append(dict(t=round(j*PART+i/LF,2),faces=q,sharp=round(float(cv2.Laplacian(roi,cv2.CV_32F).var()),1) if roi.size>50 else 0,luma=round(float(g.mean())))); cv2.imwrite(f'{out}/{j*PART*2+i//(LF//2):05d}.jpg',f,[1,82])
-        i+=1
-    p.stdout.close(); p.wait()
-    if not last and F: D+=[(0,0)]*(lim-len(D))
-    jsave(dict(D=D,F=F),pfile(P,k,j)); return k
-def log_video(a):       # joins the parts and scores every window
-    P,k,m=a; out=tdir(P,k); Q=[jload(pfile(P,k,j)) for j in range(nparts(m))]; F=[];D=[]; loud=[]
-    for j,q in enumerate(Q):
-        if len(F)<j*PART*2: break        # nothing after a hole: the clip is damaged or shorter than it says
-        F+=q['F']; D+=q['D']
-    if not F: raise ValueError('no pictures could be decoded')
+    P, k, m, j = a
+    out = tdir(P, k)
+    os.makedirs(out, exist_ok=True)
+    w = 640
+    h = int(round(w * m['h'] / m['w'] / 2) * 2)
+    cv2.setNumThreads(1)
+    s, o = seek(P, m, j * PART)
+    last = j == nparts(m) - 1
+    L = PART + (1 if last else 0)
+    lim = L * LF
+    p = subprocess.Popen(
+        ['ffmpeg', '-v', 'quiet', '-threads', '2']
+        + s
+        + [
+            '-an',
+            '-t',
+            f'{o+L:.3f}',
+            '-vf',
+            ','.join([f'trim=start={o:.4f}', 'setpts=PTS-STARTPTS'] + pre_vf(m, f'fps={LF},scale={w}:{h}')),
+            '-f',
+            'rawvideo',
+            '-pix_fmt',
+            'bgr24',
+            '-',
+        ],
+        stdout=subprocess.PIPE,
+        bufsize=w * h * 6,
+    )
+    D = []
+    F = []
+    prev = None
+    i = 0
+    win = None
+    n = w * h * 3
+    while i < lim:
+        b = p.stdout.read(n)
+        if len(b) < n:
+            break
+        f = np.frombuffer(b, np.uint8).reshape(h, w, 3)
+        g = cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2GRAY), (w // 2, h // 2), interpolation=cv2.INTER_AREA).astype(
+            np.float32
+        )
+        if win is None:
+            win = cv2.createHanningWindow((g.shape[1], g.shape[0]), cv2.CV_32F)
+        D.append((0, 0) if prev is None else tuple(v * 1920 / (w / 2) for v in cv2.phaseCorrelate(prev, g, win)[0]))
+        prev = g
+        if i % (LF // 2) == 0:
+            q = faces(f)
+            big = max(q, key=lambda z: z[3]) if q else None
+            roi = (
+                g
+                if big is None
+                else g[
+                    int(max(0, big[1]) * h / 2) : int((big[1] + big[3]) * h / 2) + 1,
+                    int(max(0, big[0]) * w / 2) : int((big[0] + big[2]) * w / 2) + 1,
+                ]
+            )
+            F.append(
+                dict(
+                    t=round(j * PART + i / LF, 2),
+                    faces=q,
+                    sharp=round(float(cv2.Laplacian(roi, cv2.CV_32F).var()), 1) if roi.size > 50 else 0,
+                    luma=round(float(g.mean())),
+                )
+            )
+            cv2.imwrite(f'{out}/{j*PART*2+i//(LF//2):05d}.jpg', f, [1, 82])
+        i += 1
+    p.stdout.close()
+    p.wait()
+    if not last and F:
+        D += [(0, 0)] * (lim - len(D))
+    jsave(dict(D=D, F=F), pfile(P, k, j))
+    return k
+
+
+def log_video(a):  # joins the parts and scores every window
+    P, k, m = a
+    out = tdir(P, k)
+    Q = [jload(pfile(P, k, j)) for j in range(nparts(m))]
+    F = []
+    D = []
+    loud = []
+    for j, q in enumerate(Q):
+        if len(F) < j * PART * 2:
+            break  # nothing after a hole: the clip is damaged or shorter than it says
+        F += q['F']
+        D += q['D']
+    if not F:
+        raise ValueError('no pictures could be decoded')
     if m.get('audio'):
-        x=np.frombuffer(run(['ffmpeg','-v','quiet','-i',P.path(m),'-vn','-ac','1','-ar','8000','-f','s16le','-']).stdout,np.int16).astype(np.float32)/32768; c=len(x)//4000
-        if c: e=20*np.log10(np.sqrt((x[:c*4000].reshape(c,4000)**2).mean(1))+1e-5); md=np.median(e); loud=[[round(j/2,1),round(float(e[j]),1)] for j in np.argsort(-e)[:4] if e[j]>md+5]
-    D=np.array(D or [(0,0)]); X=shake_of(D); W=[]; L=int(2.2*LF); step=LF//2
-    for s in range(0,max(1,len(X)-L+1),step):
-        q=[f for f in F if s/LF<=f['t']<=(s+L)/LF]; big=[max(f['faces'],key=lambda z:z[3]) for f in q if f['faces']]
-        W.append(dict(t=round(s/LF,2),shake=round(float(np.sqrt((X[s:s+L]**2).sum(1).mean()))),pan=round(float(np.abs(D[s:s+L].sum(0)).max())),face=round(float(np.median([b[3] for b in big])),2) if big else 0,mouth=round(float(np.median([b[4] for b in big])),2) if big else 0,seen=round(len(big)/max(1,len(q)),1),sharp=round(float(np.median([f['sharp'] for f in q])),0) if q else 0))
-    r=dict(frames=F,windows=W,loud=loud); jsave(r,os.path.join(out,'log.json')); return k
+        x = (
+            np.frombuffer(
+                run(
+                    ['ffmpeg', '-v', 'quiet', '-i', P.path(m), '-vn', '-ac', '1', '-ar', '8000', '-f', 's16le', '-']
+                ).stdout,
+                np.int16,
+            ).astype(np.float32)
+            / 32768
+        )
+        c = len(x) // 4000
+        if c:
+            e = 20 * np.log10(np.sqrt((x[: c * 4000].reshape(c, 4000) ** 2).mean(1)) + 1e-5)
+            md = np.median(e)
+            loud = [[round(j / 2, 1), round(float(e[j]), 1)] for j in np.argsort(-e)[:4] if e[j] > md + 5]
+    D = np.array(D or [(0, 0)])
+    X = shake_of(D)
+    W = []
+    L = int(2.2 * LF)
+    step = LF // 2
+    for s in range(0, max(1, len(X) - L + 1), step):
+        q = [f for f in F if s / LF <= f['t'] <= (s + L) / LF]
+        big = [max(f['faces'], key=lambda z: z[3]) for f in q if f['faces']]
+        W.append(
+            dict(
+                t=round(s / LF, 2),
+                shake=round(float(np.sqrt((X[s : s + L] ** 2).sum(1).mean()))),
+                pan=round(float(np.abs(D[s : s + L].sum(0)).max())),
+                face=round(float(np.median([b[3] for b in big])), 2) if big else 0,
+                mouth=round(float(np.median([b[4] for b in big])), 2) if big else 0,
+                seen=round(len(big) / max(1, len(q)), 1),
+                sharp=round(float(np.median([f['sharp'] for f in q])), 0) if q else 0,
+            )
+        )
+    r = dict(frames=F, windows=W, loud=loud)
+    jsave(r, os.path.join(out, 'log.json'))
+    return k
+
+
 def log_still(a):
-    P,k,m=a; out=os.path.join(P.cache,'th',hashlib.md5(f"{k}{P.media[k]['size']}".encode()).hexdigest()[:10]); os.makedirs(out,exist_ok=True); im=still(P,m,1600); h,w=im.shape[:2]; s=640/max(h,w); t=cv2.resize(im,None,fx=s,fy=s,interpolation=cv2.INTER_AREA); cv2.imwrite(out+'/00000.jpg',t,[1,85])
-    jsave(dict(frames=[dict(t=0,faces=faces(cv2.resize(im,None,fx=min(1,1000/w),fy=min(1,1000/w))),sharp=0,luma=round(float(t.mean())))],wh=still(P,m,9000).shape[1::-1]),out+'/log.json'); return k
+    P, k, m = a
+    out = os.path.join(P.cache, 'th', hashlib.md5(f"{k}{P.media[k]['size']}".encode()).hexdigest()[:10])
+    os.makedirs(out, exist_ok=True)
+    im = still(P, m, 1600)
+    h, w = im.shape[:2]
+    s = 640 / max(h, w)
+    t = cv2.resize(im, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+    cv2.imwrite(out + '/00000.jpg', t, [1, 85])
+    jsave(
+        dict(
+            frames=[
+                dict(
+                    t=0,
+                    faces=faces(cv2.resize(im, None, fx=min(1, 1000 / w), fy=min(1, 1000 / w))),
+                    sharp=0,
+                    luma=round(float(t.mean())),
+                )
+            ],
+            wh=still(P, m, 9000).shape[1::-1],
+        ),
+        out + '/log.json',
+    )
+    return k
+
+
 def safe(a):
-    fn,P,k,*x=a
-    try: fn((P,k,*x)); return k,None
-    except Exception as e: return k,str(e)[:120] or type(e).__name__
-def tdir(P,k): return os.path.join(P.cache,'th',hashlib.md5(f"{k}{P.media[k]['size']}".encode()).hexdigest()[:10])
-def lg(P,k): return jload(os.path.join(tdir(P,k),'log.json'))
-def pool(fn,jobs,budget,n,thread=False):
-    t0=time.time(); done=0; it=iter(jobs); R=[]
-    with (ThreadPoolExecutor(n) if thread else ProcessPoolExecutor(n,mp_context=multiprocessing.get_context('spawn'))) as ex:      # spawn: forked workers can lock up with OpenCV
-        run_=set()
+    fn, P, k, *x = a
+    try:
+        fn((P, k, *x))
+        return k, None
+    except Exception as e:
+        return k, str(e)[:120] or type(e).__name__
+
+
+def tdir(P, k):
+    return os.path.join(P.cache, 'th', hashlib.md5(f"{k}{P.media[k]['size']}".encode()).hexdigest()[:10])
+
+
+def lg(P, k):
+    return jload(os.path.join(tdir(P, k), 'log.json'))
+
+
+def pool(fn, jobs, budget, n, thread=False):
+    t0 = time.time()
+    done = 0
+    it = iter(jobs)
+    R = []
+    with (
+        ThreadPoolExecutor(n) if thread else ProcessPoolExecutor(n, mp_context=multiprocessing.get_context('spawn'))
+    ) as ex:  # spawn: forked workers can lock up with OpenCV
+        run_ = set()
+
         def add():
-            if time.time()-t0<budget:
-                j=next(it,None)
-                if j is not None: run_.add(ex.submit(fn,j))
-        for _ in range(n): add()
+            if time.time() - t0 < budget:
+                j = next(it, None)
+                if j is not None:
+                    run_.add(ex.submit(fn, j))
+
+        for _ in range(n):
+            add()
         while run_:
-            d,_=wait(run_,return_when=FIRST_COMPLETED)
-            for f in d: run_.discard(f); R.append(f.result()); add()
+            d, _ = wait(run_, return_when=FIRST_COMPLETED)
+            for f in d:
+                run_.discard(f)
+                R.append(f.result())
+                add()
     return R
-def text(im,s,x=5,y=16,c=(0,255,255),z=.45): cv2.putText(im,s,(x,y),0,z,(0,0,0),3,cv2.LINE_AA); cv2.putText(im,s,(x,y),0,z,c,1,cv2.LINE_AA)
-def tile(cells,cols,cw,ch,out,per=None):
-    per=per or len(cells); fs=[]
-    for pg in range(0,len(cells),per):
-        C=cells[pg:pg+per]; sh=np.full((-(-len(C)//cols)*ch,cols*cw,3),24,np.uint8)
-        for i,(im,s,hi) in enumerate(C):
-            if im is None: continue
-            k=min((cw-3)/im.shape[1],(ch-3)/im.shape[0]); q=cv2.resize(im,None,fx=k,fy=k,interpolation=cv2.INTER_AREA); text(q,s,c=(0,255,255) if hi else (255,255,255)); y,x=i//cols*ch,i%cols*cw; sh[y:y+q.shape[0],x:x+q.shape[1]]=q
-        f=out%(pg//per+1); cv2.imwrite(f,sh,[1,82]); fs.append(f)
+
+
+def text(im, s, x=5, y=16, c=(0, 255, 255), z=0.45):
+    cv2.putText(im, s, (x, y), 0, z, (0, 0, 0), 3, cv2.LINE_AA)
+    cv2.putText(im, s, (x, y), 0, z, c, 1, cv2.LINE_AA)
+
+
+def tile(cells, cols, cw, ch, out, per=None):
+    per = per or len(cells)
+    fs = []
+    for pg in range(0, len(cells), per):
+        C = cells[pg : pg + per]
+        sh = np.full((-(-len(C) // cols) * ch, cols * cw, 3), 24, np.uint8)
+        for i, (im, s, hi) in enumerate(C):
+            if im is None:
+                continue
+            k = min((cw - 3) / im.shape[1], (ch - 3) / im.shape[0])
+            q = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+            text(q, s, c=(0, 255, 255) if hi else (255, 255, 255))
+            y, x = i // cols * ch, i % cols * cw
+            sh[y : y + q.shape[0], x : x + q.shape[1]] = q
+        f = out % (pg // per + 1)
+        cv2.imwrite(f, sh, [1, 82])
+        fs.append(f)
     return fs
+
+
 def cmd_log(a):
-    P=Proj(a.project); need=lambda:[(P,k,m) for k,m in sorted(P.media.items(),key=lambda x:x[1]['taken']) if m['kind']!='song' and not m.get('bad') and not os.path.exists(os.path.join(tdir(P,k),'log.json'))]
-    def go(fn,T):
-        for k,e in pool(safe,[(fn,)+t for t in T],a.budget,a.jobs):
-            if e: P.media[k]['bad']=e; print('UNREADABLE, tell the user:',P.media[k]['file'],'-',e)
-    t0=time.time(); vids=[t for t in need() if t[2]['kind']=='video']; todo=[t+(j,) for t in vids for j in range(nparts(t[2])) if not os.path.exists(pfile(P,t[1],j))]
-    go(log_part,todo); a.budget-=time.time()-t0; go(log_video,[t for t in need() if t[2]['kind']=='video' and all(os.path.exists(pfile(P,t[1],j)) for j in range(nparts(t[2])))])
-    todo=sum(not os.path.exists(pfile(P,t[1],j)) for t in need() if t[2]['kind']=='video' for j in range(nparts(t[2])))
-    if not any(t[2]['kind']=='video' for t in need()):
-        B=develop(P,[t[2] for t in need()])
-        for k,m in P.media.items():
-            if m['file'] in B: m['bad']=B[m['file']]; print('UNREADABLE, tell the user:',m['file'],'-',m['bad'])
-        go(log_still,need())
-    jsave(P.media,P.p('log','media.json')); tot=sum(m['kind']!='song' and not m.get('bad') for m in P.media.values()); left=len(need()); print(f'{tot-left} of {tot} files logged.'+(f' About {todo*PART/60:.1f} minutes of video still to watch.' if todo else ''))
-    if left: print('Run the same command again to continue.'); return
-    ch=False
-    for k,m in P.media.items():
-        if m['kind']=='still' and not m.get('bad') and (os.path.splitext(m['file'])[1].lower() in RAW or 'w' not in m): m['w'],m['h']=lg(P,k)['wh']; ch=True
-    if ch: jsave(P.media,P.p('log','media.json'))
-    rows=[];V=[];S=[]
-    for k,m in sorted(P.media.items(),key=lambda x:x[1]['taken']):
-        if m['kind']=='song' or m.get('bad'): continue
-        L=lg(P,k); d=tdir(P,k); when=time.strftime('%Y-%m-%d %H:%M',time.localtime(m['taken']))
-        if m['kind']=='still': S.append((cv2.imread(d+'/00000.jpg'),k,True)); rows.append([k,'still','',when,f"{m['w']}x{m['h']}",len(L['frames'][0]['faces']),'','','']); continue
-        n=len(L['frames']); st=max(1,round(m['dur']/12)) if m['dur']>8 else .5; t=0.
-        while t<m['dur']-.1: i=min(n-1,int(round(t*2))); V.append((cv2.imread(f'{d}/{i:05d}.jpg'),f'{k} {t:g}s',t==0)); t+=st
-        while len(V)%8: V.append((None,'',0))
-        B=[]                                   # steady windows with the best face first, no overlaps
-        for w in sorted(L['windows'],key=lambda w:-(min(w['face'],.35)*3*w['seen']+.25*min(w['mouth'],1)+min(w['sharp'],150)/600-min(w['shake'],60)/45)):
-            if all(abs(w['t']-b['t'])>=2.2 for b in B): B.append(w)
-            if len(B)==4: break
-        rows.append([k,'video',round(m['dur'],1),when,f"{m['w']}x{m['h']} {m['fps']:g}",max((len(f['faces']) for f in L['frames']),default=0),' | '.join(f"{w['t']:g}s shake {w['shake']} face {w['face']:.2f}" for w in B),' '.join(f'{x[0]:g}s' for x in L['loud']),round(np.median([w['shake'] for w in L['windows']])) if L['windows'] else ''])
-    with open(P.p('log','clips.csv'),'w',newline='') as f: w=csv.writer(f); w.writerow(['source','kind','seconds','taken','format','most_faces','best_windows','loud_moments','typical_shake']); w.writerows(rows)
-    os.makedirs(P.p('log','sheets')+'/',exist_ok=True); fs=tile(V,8,250,144,P.p('log','sheets','video_%02d.jpg'),104)+tile(S,8,250,170,P.p('log','sheets','photos_%02d.jpg'),88); print('Wrote log/clips.csv and',len(fs),'sheets in log/sheets. Look at every sheet before planning.')
-def cmd_look(a):       # close look at chosen moments
-    P=Proj(a.project); C=[]
+    P = Proj(a.project)
+    need = lambda: [
+        (P, k, m)
+        for k, m in sorted(P.media.items(), key=lambda x: x[1]['taken'])
+        if m['kind'] != 'song' and not m.get('bad') and not os.path.exists(os.path.join(tdir(P, k), 'log.json'))
+    ]
+
+    def go(fn, T):
+        for k, e in pool(safe, [(fn,) + t for t in T], a.budget, a.jobs):
+            if e:
+                P.media[k]['bad'] = e
+                print('UNREADABLE, tell the user:', P.media[k]['file'], '-', e)
+
+    t0 = time.time()
+    vids = [t for t in need() if t[2]['kind'] == 'video']
+    todo = [t + (j,) for t in vids for j in range(nparts(t[2])) if not os.path.exists(pfile(P, t[1], j))]
+    go(log_part, todo)
+    a.budget -= time.time() - t0
+    go(
+        log_video,
+        [
+            t
+            for t in need()
+            if t[2]['kind'] == 'video' and all(os.path.exists(pfile(P, t[1], j)) for j in range(nparts(t[2])))
+        ],
+    )
+    todo = sum(
+        not os.path.exists(pfile(P, t[1], j)) for t in need() if t[2]['kind'] == 'video' for j in range(nparts(t[2]))
+    )
+    if not any(t[2]['kind'] == 'video' for t in need()):
+        B = develop(P, [t[2] for t in need()])
+        for k, m in P.media.items():
+            if m['file'] in B:
+                m['bad'] = B[m['file']]
+                print('UNREADABLE, tell the user:', m['file'], '-', m['bad'])
+        go(log_still, need())
+    jsave(P.media, P.p('log', 'media.json'))
+    tot = sum(m['kind'] != 'song' and not m.get('bad') for m in P.media.values())
+    left = len(need())
+    print(
+        f'{tot-left} of {tot} files logged.'
+        + (f' About {todo*PART/60:.1f} minutes of video still to watch.' if todo else '')
+    )
+    if left:
+        print('Run the same command again to continue.')
+        return
+    ch = False
+    for k, m in P.media.items():
+        if (
+            m['kind'] == 'still'
+            and not m.get('bad')
+            and (os.path.splitext(m['file'])[1].lower() in RAW or 'w' not in m)
+        ):
+            m['w'], m['h'] = lg(P, k)['wh']
+            ch = True
+    if ch:
+        jsave(P.media, P.p('log', 'media.json'))
+    rows = []
+    V = []
+    S = []
+    for k, m in sorted(P.media.items(), key=lambda x: x[1]['taken']):
+        if m['kind'] == 'song' or m.get('bad'):
+            continue
+        L = lg(P, k)
+        d = tdir(P, k)
+        when = time.strftime('%Y-%m-%d %H:%M', time.localtime(m['taken']))
+        if m['kind'] == 'still':
+            S.append((cv2.imread(d + '/00000.jpg'), k, True))
+            rows.append([k, 'still', '', when, f"{m['w']}x{m['h']}", len(L['frames'][0]['faces']), '', '', ''])
+            continue
+        n = len(L['frames'])
+        st = max(1, round(m['dur'] / 12)) if m['dur'] > 8 else 0.5
+        t = 0.0
+        while t < m['dur'] - 0.1:
+            i = min(n - 1, int(round(t * 2)))
+            V.append((cv2.imread(f'{d}/{i:05d}.jpg'), f'{k} {t:g}s', t == 0))
+            t += st
+        while len(V) % 8:
+            V.append((None, '', 0))
+        B = []  # steady windows with the best face first, no overlaps
+        for w in sorted(
+            L['windows'],
+            key=lambda w: -(
+                min(w['face'], 0.35) * 3 * w['seen']
+                + 0.25 * min(w['mouth'], 1)
+                + min(w['sharp'], 150) / 600
+                - min(w['shake'], 60) / 45
+            ),
+        ):
+            if all(abs(w['t'] - b['t']) >= 2.2 for b in B):
+                B.append(w)
+            if len(B) == 4:
+                break
+        rows.append(
+            [
+                k,
+                'video',
+                round(m['dur'], 1),
+                when,
+                f"{m['w']}x{m['h']} {m['fps']:g}",
+                max((len(f['faces']) for f in L['frames']), default=0),
+                ' | '.join(f"{w['t']:g}s shake {w['shake']} face {w['face']:.2f}" for w in B),
+                ' '.join(f'{x[0]:g}s' for x in L['loud']),
+                round(np.median([w['shake'] for w in L['windows']])) if L['windows'] else '',
+            ]
+        )
+    with open(P.p('log', 'clips.csv'), 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow(
+            [
+                'source',
+                'kind',
+                'seconds',
+                'taken',
+                'format',
+                'most_faces',
+                'best_windows',
+                'loud_moments',
+                'typical_shake',
+            ]
+        )
+        w.writerows(rows)
+    os.makedirs(P.p('log', 'sheets') + '/', exist_ok=True)
+    fs = tile(V, 8, 250, 144, P.p('log', 'sheets', 'video_%02d.jpg'), 104) + tile(
+        S, 8, 250, 170, P.p('log', 'sheets', 'photos_%02d.jpg'), 88
+    )
+    print('Wrote log/clips.csv and', len(fs), 'sheets in log/sheets. Look at every sheet before planning.')
+
+
+def cmd_look(a):  # close look at chosen moments
+    P = Proj(a.project)
+    C = []
     for s in a.spans:
-        k,_,r=s.rpartition('@') if '@' in s else (s,'',''); k=P.name(k); m=P.src(k); L=lg(P,k); x=[ts(v) for v in r.split('-')] if r else [0,m.get('dur',0)]; t=x[0]
-        if not L: die('the thumbnails are gone (the cache was cleared). Run "hl.py log" again.')
-        while t<=(x[1] if len(x)>1 else x[0])+.01: C.append((cv2.imread(f"{tdir(P,k)}/{min(len(L['frames'])-1,int(round(t*2))):05d}.jpg"),f'{k} {t:g}s',t==x[0])); t+=.5
-    print('\n'.join(tile(C,7,285,164 if all(c[0] is None or c[0].shape[1]>=c[0].shape[0] for c in C) else 380,P.p('log','look_%02d.jpg'),84)))
+        k, _, r = s.rpartition('@') if '@' in s else (s, '', '')
+        k = P.name(k)
+        m = P.src(k)
+        L = lg(P, k)
+        x = [ts(v) for v in r.split('-')] if r else [0, m.get('dur', 0)]
+        t = x[0]
+        if not L:
+            die('the thumbnails are gone (the cache was cleared). Run "hl.py log" again.')
+        while t <= (x[1] if len(x) > 1 else x[0]) + 0.01:
+            C.append(
+                (cv2.imread(f"{tdir(P,k)}/{min(len(L['frames'])-1,int(round(t*2))):05d}.jpg"), f'{k} {t:g}s', t == x[0])
+            )
+            t += 0.5
+    print(
+        '\n'.join(
+            tile(
+                C,
+                7,
+                285,
+                164 if all(c[0] is None or c[0].shape[1] >= c[0].shape[0] for c in C) else 380,
+                P.p('log', 'look_%02d.jpg'),
+                84,
+            )
+        )
+    )
+
+
 # ---------- song ----------
 def cmd_song(a):
-    P=Proj(a.project)
+    P = Proj(a.project)
     if a.approve:
-        if not P.song_id(): die('there is no song to approve yet. Run hl.py song FILE first.')
-        B=jload(P.p('brief.json')); B['song_approved']=P.song_id(); jsave(B,P.p('brief.json')); print('Approved by the user:',B['song_approved']); return
-    if not a.file: die('name the song file, or use --approve after the user has said yes.')
-    f=a.file if os.path.exists(a.file) else next((P.path(m) for m in P.media.values() if m['kind']=='song' and os.path.basename(m['file'])==os.path.basename(a.file)),None) or P.path(P.src(a.file)); sr=22050; g=lambda q:np.frombuffer(run(['ffmpeg','-v','quiet','-i',q,'-ac','1','-ar',str(sr),'-f','f32le','-']).stdout,np.float32)
+        if not P.song_id():
+            die('there is no song to approve yet. Run hl.py song FILE first.')
+        B = jload(P.p('brief.json'))
+        B['song_approved'] = P.song_id()
+        jsave(B, P.p('brief.json'))
+        print('Approved by the user:', B['song_approved'])
+        return
+    if not a.file:
+        die('name the song file, or use --approve after the user has said yes.')
+    f = (
+        a.file
+        if os.path.exists(a.file)
+        else next(
+            (
+                P.path(m)
+                for m in P.media.values()
+                if m['kind'] == 'song' and os.path.basename(m['file']) == os.path.basename(a.file)
+            ),
+            None,
+        )
+        or P.path(P.src(a.file))
+    )
+    sr = 22050
+    g = lambda q: np.frombuffer(
+        run(['ffmpeg', '-v', 'quiet', '-i', q, '-ac', '1', '-ar', str(sr), '-f', 'f32le', '-']).stdout, np.float32
+    )
+
     def beats(x):
-        hop=512; n=2048; fr=np.lib.stride_tricks.sliding_window_view(np.pad(x,n//2),n)[::hop]; S=np.concatenate([np.abs(np.fft.rfft(fr[i:i+2000]*np.hanning(n),axis=1))[:,:700] for i in range(0,len(fr),2000)]); S=np.log1p(20*S); o=np.maximum(np.diff(S,axis=0,prepend=S[:1]),0).mean(1); o=(o-o.mean())/(o.std()+1e-9); fs=sr/hop
-        ac=np.correlate(o,o,'full')[len(o)-1:]; lg_=np.arange(int(fs*60/180),int(fs*60/70)); per=lg_[np.argmax(ac[lg_]*np.exp(-.5*(np.log2(60*fs/lg_/120)/.6)**2))]; C=o.copy(); B=np.full(len(o),-1)
-        for i in range(per,len(o)):
-            j=np.arange(max(0,i-2*per),i-per//2); sc=C[j]-90*np.log((i-j)/per)**2; b=int(np.argmax(sc)); 
-            if sc[b]>0: C[i]+=sc[b]; B[i]=j[b]
-        i=len(C)-per+int(np.argmax(C[-per:])); q=[]
-        while i>=0: q.append(i/fs); i=B[i]
+        hop = 512
+        n = 2048
+        fr = np.lib.stride_tricks.sliding_window_view(np.pad(x, n // 2), n)[::hop]
+        S = np.concatenate(
+            [np.abs(np.fft.rfft(fr[i : i + 2000] * np.hanning(n), axis=1))[:, :700] for i in range(0, len(fr), 2000)]
+        )
+        S = np.log1p(20 * S)
+        o = np.maximum(np.diff(S, axis=0, prepend=S[:1]), 0).mean(1)
+        o = (o - o.mean()) / (o.std() + 1e-9)
+        fs = sr / hop
+        ac = np.correlate(o, o, 'full')[len(o) - 1 :]
+        lg_ = np.arange(int(fs * 60 / 180), int(fs * 60 / 70))
+        per = lg_[np.argmax(ac[lg_] * np.exp(-0.5 * (np.log2(60 * fs / lg_ / 120) / 0.6) ** 2))]
+        C = o.copy()
+        B = np.full(len(o), -1)
+        for i in range(per, len(o)):
+            j = np.arange(max(0, i - 2 * per), i - per // 2)
+            sc = C[j] - 90 * np.log((i - j) / per) ** 2
+            b = int(np.argmax(sc))
+            if sc[b] > 0:
+                C[i] += sc[b]
+                B[i] = j[b]
+        i = len(C) - per + int(np.argmax(C[-per:]))
+        q = []
+        while i >= 0:
+            q.append(i / fs)
+            i = B[i]
         return np.array(q[::-1])
-    x=g(f); d=len(x)/sr
+
+    x = g(f)
+    d = len(x) / sr
     if a.order:
-        b=beats(x); full=np.frombuffer(run(['ffmpeg','-v','quiet','-i',f,'-ac','2','-ar','48000','-f','f32le','-']).stdout,np.float32).reshape(-1,2); near=lambda t:0. if t<=.05 else d if t>=d-.3 else float(b[np.abs(b-t).argmin()])-.05; out=np.zeros((0,2),np.float32); cf=576; pos=0
+        b = beats(x)
+        full = np.frombuffer(
+            run(['ffmpeg', '-v', 'quiet', '-i', f, '-ac', '2', '-ar', '48000', '-f', 'f32le', '-']).stdout, np.float32
+        ).reshape(-1, 2)
+        near = lambda t: 0.0 if t <= 0.05 else d if t >= d - 0.3 else float(b[np.abs(b - t).argmin()]) - 0.05
+        out = np.zeros((0, 2), np.float32)
+        cf = 576
+        pos = 0
         for s in a.order.split(','):
-            u,v=s.split('-'); u,v=near(ts(u)),near(d if v.strip()=='end' else ts(v)); q=full[max(0,int(u*48000)-(cf if len(out) else 0)):int(v*48000)].copy(); print(f'film {mmss(pos)} to {mmss(pos+v-u)} = song {mmss(u)} to {mmss(v)}'); pos+=v-u
-            if len(out): r=np.linspace(0,1,cf)[:,None]; out[-cf:]=out[-cf:]*np.sqrt(1-r)+q[:cf]*np.sqrt(r); q=q[cf:]
-            out=np.vstack([out,q])
-        n=1; 
-        while os.path.exists(P.p('music',f'song_edit_{n}.wav')): n+=1
-        f=P.p('music',f'song_edit_{n}.wav'); run(['ffmpeg','-v','error','-y','-f','f32le','-ar','48000','-ac','2','-i','-','-c:a','pcm_s24le',f],input=(out*min(1,.97/np.abs(out).max())).astype(np.float32).tobytes()); x=g(f); d=len(x)/sr
-    b=beats(x); e=[20*np.log10(np.sqrt((x[int(t*sr):int((t+4)*sr)]**2).mean())+1e-6) for t in np.arange(0,d-1,4)]; md=np.median(e)
-    m=re.search(rb'I:\s+(-?[\d.]+) LUFS\s*\n\s*Threshold',run(['ffmpeg','-hide_banner','-i',f,'-vn','-af','ebur128','-f','null','-']).stderr[-1500:]); lufs=float(m.group(1)) if m else -14.
-    jsave(dict(file=os.path.relpath(f,P.d),seconds=round(d,2),bpm=round(60/float(np.median(np.diff(b))),1),lufs=lufs,beats=[round(float(q),3) for q in b]),P.p('music','song.json')); B=jload(P.p('brief.json')); B['song']=os.path.relpath(f,P.d); jsave(B,P.p('brief.json'))
-    print(f"{os.path.basename(f)}: {mmss(d)}, about {60/np.median(np.diff(b)):.0f} BPM, {len(b)} beats, {lufs} LUFS\nEnergy every 4 s (louder = longer). Quiet dips suit tender moments, jumps suit reveals:")
-    for i,q in enumerate(e): print(f'  {mmss(i*4):>6} {"#"*int(np.clip(12+(q-md)*1.6,1,40))}')
-    print('Song approved by the user.' if Proj(a.project).song_ok() else 'Not approved yet. Ask the user, then run hl.py song --approve. A full render waits for it.')
+            u, v = s.split('-')
+            u, v = near(ts(u)), near(d if v.strip() == 'end' else ts(v))
+            q = full[max(0, int(u * 48000) - (cf if len(out) else 0)) : int(v * 48000)].copy()
+            print(f'film {mmss(pos)} to {mmss(pos+v-u)} = song {mmss(u)} to {mmss(v)}')
+            pos += v - u
+            if len(out):
+                r = np.linspace(0, 1, cf)[:, None]
+                out[-cf:] = out[-cf:] * np.sqrt(1 - r) + q[:cf] * np.sqrt(r)
+                q = q[cf:]
+            out = np.vstack([out, q])
+        n = 1
+        while os.path.exists(P.p('music', f'song_edit_{n}.wav')):
+            n += 1
+        f = P.p('music', f'song_edit_{n}.wav')
+        run(
+            [
+                'ffmpeg',
+                '-v',
+                'error',
+                '-y',
+                '-f',
+                'f32le',
+                '-ar',
+                '48000',
+                '-ac',
+                '2',
+                '-i',
+                '-',
+                '-c:a',
+                'pcm_s24le',
+                f,
+            ],
+            input=(out * min(1, 0.97 / np.abs(out).max())).astype(np.float32).tobytes(),
+        )
+        x = g(f)
+        d = len(x) / sr
+    b = beats(x)
+    e = [
+        20 * np.log10(np.sqrt((x[int(t * sr) : int((t + 4) * sr)] ** 2).mean()) + 1e-6) for t in np.arange(0, d - 1, 4)
+    ]
+    md = np.median(e)
+    m = re.search(
+        rb'I:\s+(-?[\d.]+) LUFS\s*\n\s*Threshold',
+        run(['ffmpeg', '-hide_banner', '-i', f, '-vn', '-af', 'ebur128', '-f', 'null', '-']).stderr[-1500:],
+    )
+    lufs = float(m.group(1)) if m else -14.0
+    jsave(
+        dict(
+            file=os.path.relpath(f, P.d),
+            seconds=round(d, 2),
+            bpm=round(60 / float(np.median(np.diff(b))), 1),
+            lufs=lufs,
+            beats=[round(float(q), 3) for q in b],
+        ),
+        P.p('music', 'song.json'),
+    )
+    B = jload(P.p('brief.json'))
+    B['song'] = os.path.relpath(f, P.d)
+    jsave(B, P.p('brief.json'))
+    print(
+        f"{os.path.basename(f)}: {mmss(d)}, about {60/np.median(np.diff(b)):.0f} BPM, {len(b)} beats, {lufs} LUFS\nEnergy every 4 s (louder = longer). Quiet dips suit tender moments, jumps suit reveals:"
+    )
+    for i, q in enumerate(e):
+        print(f'  {mmss(i*4):>6} {"#"*int(np.clip(12+(q-md)*1.6,1,40))}')
+    print(
+        'Song approved by the user.'
+        if Proj(a.project).song_ok()
+        else 'Not approved yet. Ask the user, then run hl.py song --approve. A full render waits for it.'
+    )
+
+
 # ---------- timeline ----------
-def rows(f):              # a comma typed inside "what" splits the row; put it back together
-    R=[]
-    for r in csv.DictReader(open(f,encoding='utf-8-sig')):
-        x=r.pop(None,None)
-        if x and 'what' in r: r['what']=','.join([r['what'] or '']+x).strip(', ')
-        if any((v or '').strip() for v in r.values()): R.append(r)
+def rows(f):  # a comma typed inside "what" splits the row; put it back together
+    R = []
+    for r in csv.DictReader(open(f, encoding='utf-8-sig')):
+        x = r.pop(None, None)
+        if x and 'what' in r:
+            r['what'] = ','.join([r['what'] or ''] + x).strip(', ')
+        if any((v or '').strip() for v in r.values()):
+            R.append(r)
     return R
-def timeline(P,f=None):
-    f=f or P.p('timeline.csv')
-    if not os.path.exists(f): die('no timeline.csv yet. Columns: '+','.join(COLS)+'. The last row needs source END.')
-    R=[{k:(v or '').strip() for k,v in r.items()} for r in rows(f)]; lost=[c for c in('start','source') if R and c not in R[0]]
-    if lost: die('timeline.csv has no column called '+' or '.join(lost)+'. Columns: '+','.join(COLS))
-    for i,r in enumerate(R):
-        r['source']=P.name(r['source'])
-        for c in('start','in','speed','zoom','cx','cy','dissolve','sound_db','sound_lead','sound_tail'):
-            try: [ts(x) for x in ((r.get(c) or '0').split(':') if c in('cx','cy') else [r.get(c) or '0'])]
-            except ValueError: die(f'row {i+1} ({r["source"]}): "{r[c]}" is not a number in column {c}.')
-    if not R or R[-1]['source'].upper()!='END': die('the last row of timeline.csv must have source END and the film length as start.')
-    F=float(P.fps); E=[round(ts(r['start'])*F) for r in R]; out=[]
-    for i,r in enumerate(R[:-1]):
-        n=E[i+1]-E[i]
-        if n<3: die(f"row {i+1} ({r['source']}): start times must go up. {r['start']} is followed by {R[i+1]['start']}.")
-        m=P.src(r['source'])
-        if m.get('bad'): die(f"row {i+1}: {r['source']} cannot be read ({m['bad']}).")
-        sp=float(r.get('speed') or 1); r.update(id=f'{i+1:02d}',n=n,f0=E[i],t0=E[i]/F,d=n/F,m=m,sp=sp,tin=ts(r['in']) if r.get('in') else 0.,xf=round(float(r.get('dissolve') or 0)*F) if i else 0,z=float(r['zoom']) if r.get('zoom') else 1.); out.append(r)
-    M=[r['m'] for r in out if r['m']['kind']=='video' and 'full' not in r['m']]        # logs made before v2.4 did not note the colour range
+
+
+def timeline(P, f=None):
+    f = f or P.p('timeline.csv')
+    if not os.path.exists(f):
+        die('no timeline.csv yet. Columns: ' + ','.join(COLS) + '. The last row needs source END.')
+    R = [{k: (v or '').strip() for k, v in r.items()} for r in rows(f)]
+    lost = [c for c in ('start', 'source') if R and c not in R[0]]
+    if lost:
+        die('timeline.csv has no column called ' + ' or '.join(lost) + '. Columns: ' + ','.join(COLS))
+    for i, r in enumerate(R):
+        r['source'] = P.name(r['source'])
+        for c in ('start', 'in', 'speed', 'zoom', 'cx', 'cy', 'dissolve', 'sound_db', 'sound_lead', 'sound_tail'):
+            try:
+                [ts(x) for x in ((r.get(c) or '0').split(':') if c in ('cx', 'cy') else [r.get(c) or '0'])]
+            except ValueError:
+                die(f'row {i+1} ({r["source"]}): "{r[c]}" is not a number in column {c}.')
+    if not R or R[-1]['source'].upper() != 'END':
+        die('the last row of timeline.csv must have source END and the film length as start.')
+    F = float(P.fps)
+    E = [round(ts(r['start']) * F) for r in R]
+    out = []
+    for i, r in enumerate(R[:-1]):
+        n = E[i + 1] - E[i]
+        if n < 3:
+            die(f"row {i+1} ({r['source']}): start times must go up. {r['start']} is followed by {R[i+1]['start']}.")
+        m = P.src(r['source'])
+        if m.get('bad'):
+            die(f"row {i+1}: {r['source']} cannot be read ({m['bad']}).")
+        sp = float(r.get('speed') or 1)
+        r.update(
+            id=f'{i+1:02d}',
+            n=n,
+            f0=E[i],
+            t0=E[i] / F,
+            d=n / F,
+            m=m,
+            sp=sp,
+            tin=ts(r['in']) if r.get('in') else 0.0,
+            xf=round(float(r.get('dissolve') or 0) * F) if i else 0,
+            z=float(r['zoom']) if r.get('zoom') else 1.0,
+        )
+        out.append(r)
+    M = [
+        r['m'] for r in out if r['m']['kind'] == 'video' and 'full' not in r['m']
+    ]  # logs made before v2.4 did not note the colour range
     if M:
         with ThreadPoolExecutor(8) as ex:
-            for m,q in zip(M,ex.map(lambda m:probe(P.path(m)) if os.path.exists(P.path(m)) else '',M)): m['full']=q.get('full') if isinstance(q,dict) else None
-        try: jsave(P.media,P.p('log','media.json'))
-        except OSError: pass
-    for i,r in enumerate(out): r['tail']=out[i+1]['xf'] if i+1<len(out) else 0
-    if E[0]: die('the first shot must start at 0.')
+            for m, q in zip(M, ex.map(lambda m: probe(P.path(m)) if os.path.exists(P.path(m)) else '', M)):
+                m['full'] = q.get('full') if isinstance(q, dict) else None
+        try:
+            jsave(P.media, P.p('log', 'media.json'))
+        except OSError:
+            pass
+    for i, r in enumerate(out):
+        r['tail'] = out[i + 1]['xf'] if i + 1 < len(out) else 0
+    if E[0]:
+        die('the first shot must start at 0.')
     return out
-def key(r): return r['source'] if r['m']['kind']=='still' else f"{r['source']}@{r['tin']:.2f}"
-def pair(v,d): q=[float(x) for x in str(v or d).split(':')]; return q[0],q[-1]
-def window(r,w,h,A,u=0.,z=None):          # crop box in source pixels at progress u
-    z=z or r['z']; bw=min(w,h*A)/z; bh=bw/A; u=u*u*(3-2*u); cx=(1-u)*pair(r.get('cx'),.5)[0]+u*pair(r.get('cx'),.5)[1]; cy=(1-u)*pair(r.get('cy'),.5)[0]+u*pair(r.get('cy'),.5)[1]
-    return np.clip(cx*w-bw/2,0,w-bw),np.clip(cy*h-bh/2,0,h-bh),bw,bh
-def blurfit(im,W,H):
-    h,w=im.shape[:2]; k=max(W/w,H/h); g=cv2.resize(im,(int(np.ceil(w*k/8)),int(np.ceil(h*k/8)))); y,x=(g.shape[0]-H//8)//2,(g.shape[1]-W//8)//2; g=cv2.resize(cv2.GaussianBlur(g[y:y+H//8,x:x+W//8],(0,0),6),(W,H)); g=cv2.convertScaleAbs(g,alpha=.62); k=min(W/w,H/h); q=cv2.resize(im,None,fx=k,fy=k,interpolation=cv2.INTER_AREA); y,x=(H-q.shape[0])//2,(W-q.shape[1])//2; g[y:y+q.shape[0],x:x+q.shape[1]]=q; return g
-def grab(P,r,u):                           # one uncropped source frame, 960 wide, at progress u of the shot
-    t=r['tin']+u*(r['n']-1)/float(P.fps)*r['sp']; c=os.path.join(P.cache,'gr',hashlib.md5(f"{r['source']}{r['m']['size']}{t:.3f}".encode()).hexdigest()[:14]+'.jpg'); os.makedirs(os.path.dirname(c),exist_ok=True)
+
+
+def key(r):
+    return r['source'] if r['m']['kind'] == 'still' else f"{r['source']}@{r['tin']:.2f}"
+
+
+def pair(v, d):
+    q = [float(x) for x in str(v or d).split(':')]
+    return q[0], q[-1]
+
+
+def window(r, w, h, A, u=0.0, z=None):  # crop box in source pixels at progress u
+    z = z or r['z']
+    bw = min(w, h * A) / z
+    bh = bw / A
+    u = u * u * (3 - 2 * u)
+    cx = (1 - u) * pair(r.get('cx'), 0.5)[0] + u * pair(r.get('cx'), 0.5)[1]
+    cy = (1 - u) * pair(r.get('cy'), 0.5)[0] + u * pair(r.get('cy'), 0.5)[1]
+    return np.clip(cx * w - bw / 2, 0, w - bw), np.clip(cy * h - bh / 2, 0, h - bh), bw, bh
+
+
+def blurfit(im, W, H):
+    h, w = im.shape[:2]
+    k = max(W / w, H / h)
+    g = cv2.resize(im, (int(np.ceil(w * k / 8)), int(np.ceil(h * k / 8))))
+    y, x = (g.shape[0] - H // 8) // 2, (g.shape[1] - W // 8) // 2
+    g = cv2.resize(cv2.GaussianBlur(g[y : y + H // 8, x : x + W // 8], (0, 0), 6), (W, H))
+    g = cv2.convertScaleAbs(g, alpha=0.62)
+    k = min(W / w, H / h)
+    q = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+    y, x = (H - q.shape[0]) // 2, (W - q.shape[1]) // 2
+    g[y : y + q.shape[0], x : x + q.shape[1]] = q
+    return g
+
+
+def grab(P, r, u):  # one uncropped source frame, 960 wide, at progress u of the shot
+    t = r['tin'] + u * (r['n'] - 1) / float(P.fps) * r['sp']
+    c = os.path.join(
+        P.cache, 'gr', hashlib.md5(f"{r['source']}{r['m']['size']}{t:.3f}".encode()).hexdigest()[:14] + '.jpg'
+    )
+    os.makedirs(os.path.dirname(c), exist_ok=True)
     if not os.path.exists(c):
-        if r['m']['kind']=='still': im=still(P,r['m'],1600); cv2.imwrite(c,cv2.resize(im,None,fx=960/im.shape[1],fy=960/im.shape[1],interpolation=cv2.INTER_AREA),[1,92])
-        else: s,o=seek(P,r['m'],t); run(['ffmpeg','-v','quiet','-y']+s+['-vf',','.join([f'trim=start={o:.4f}']+pre_vf(r['m'],'scale=960:-2')),'-frames:v','1','-q:v','2',c[:-4]+f'_{threading.get_ident()}.jpg']); q=c[:-4]+f'_{threading.get_ident()}.jpg'; os.path.exists(q) and os.replace(q,c)
-    im=cv2.imread(c)
-    if im is None and r['m']['kind']=='video' and u>0 and t>r['m']['dur']-.6: return grab(P,r,u-.08)
-    return im
-def grabs(P,U,a):          # many frames at once, within the time budget
-    R={(q[0]['id'],q[1]):im for q,im in pool(lambda q:(q,grab(P,*q)),U,a.budget,a.jobs,True)}
-    if len(R)<len(U): print(f'{len(R)} of {len(U)} pictures ready. Run the same command again to continue.'); sys.exit()
-    return [R[(r['id'],u)] for r,u in U]
-def view(P,r,im,u,W=480):
-    A=P.W/P.H; H=int(W/A)
-    if r.get('fit')=='blur': return blurfit(im,W,H)
-    h,w=im.shape[:2]; z=r['z']*(1+.05*u) if r['m']['kind']=='still' else r['z']; x,y,bw,bh=window(r,w,h,A,u,z); return cv2.resize(im[int(y):int(np.ceil(y+bh)),int(x):int(np.ceil(x+bw))],(W,H),interpolation=cv2.INTER_AREA)
-def asked(p,T):          # seconds the brief wants for one person: "seconds": 40, or "share": "30%"
-    if p.get('seconds'): return ts(p['seconds'])
-    s=str(p.get('share') or '').strip()
-    if not s: return 0.
-    try: v=float(s.rstrip('% ')); return T*(v/100 if '%' in s or v>1 else v)
-    except ValueError: die(f'brief.json: share "{s}" for {p.get("tag")} is not a number. Write 30% or 0.3')
-def cmd_check(a):
-    P=Proj(a.project); R=timeline(P); bad=[]; warn=[]; A=P.W/P.H; T=R[-1]['t0']+R[-1]['d']; U=[]; odd=[]
-    for i,r in enumerate(R):
-        w=lambda s:warn.append(f"{r['id']} {mmss(r['t0'])} {r['source']}: {s}"); m=r['m']
-        if m['kind']=='song': bad.append(f"{r['id']}: {r['source']} is music, not a shot"); continue
-        if m['kind']=='video':
-            e=r['tin']+(r['n']+r['tail'])/float(P.fps)*r['sp']
-            if e>m['dur']+.05: bad.append(f"{r['id']} {mmss(r['t0'])} {r['source']}: needs footage up to {e:.2f}s but the clip ends at {m['dur']:.2f}s")
-            if r['sp']==1 and abs(m['fps']/float(P.fps)-round(m['fps']/float(P.fps)))>.04: odd.append(r)
-            if m['fps']*1/r['sp']<float(P.fps)*.97 and r['sp']<1: w(f"slow motion from {m['fps']:g} fps footage will repeat frames")
-            for q,s,z in U:
-                if q==r['source'] and min(z,e)-max(s,r['tin'])>.3: w('uses the same moment as an earlier shot')
-            U.append((r['source'],r['tin'],e)); L=lg(P,r['source'])
-            if L and L['windows']:
-                q=[x['shake'] for x in L['windows'] if r['tin']-1.1<=x['t']<=max(r['tin'],e-1.6)]
-                if q and np.median(q)*(.75 if r['sp']<1 else 1)>75: w(f'shaky (about {np.median(q):.0f} px). Try a steadier window from log/clips.csv')
-            p=R[i-1] if i else None
-            if p and p['source']==r['source'] and abs(p['tin']+p['d']*p['sp']-r['tin'])<8 and not r['xf'] and abs(p['z']-r['z'])<.3 and p.get('fit')==r.get('fit'): w('cuts to the same clip and framing as the shot before. Looks like a stutter')
-        if i>1 and all(R[i-j]['m']['kind']=='still' for j in range(3)) and not r['xf']: w('third photo in a row')
-        if r['d']<1: w(f"only {r['d']:.1f}s long")
-        if r['d']>7 and i<len(R)-1: w(f"{r['d']:.1f}s is a long hold")
-        if 'w' in m and r.get('fit')!='blur':
-            bw=min(m['w'],m['h']*A)/r['z']
-            if bw<P.W*.62: w(f'crop is only {bw:.0f} px wide for a {P.W} px film. Will look soft')
-            if m['h']>m['w'] and A>1 and r['z']>=1 and not r.get('cy'): w('vertical source in a wide film: set cy, or fit=blur')
-        if m.get('hdr') and not pre_vf(m): w('HDR phone clip, and this ffmpeg cannot convert it. Colours will look washed out')
-    c=[r for r in R if 'callback' not in (r['tags']+r['what']).lower()]
-    last={}                                    # compared per camera, because two cameras rarely share a clock
-    for r in c:
-        cam=tuple(r['m'].get(q) for q in(('cam','kind','w','h','fps') if r['m']['kind']=='video' else ('cam','kind'))); p=last.get(cam); late=(p['m']['taken']-r['m']['taken'])/60 if p else 0; last[cam]=r
-        if late>30: warn.append(f"{r['id']} {mmss(r['t0'])} {r['source']}: filmed {late:.0f} min before {p['source']} (shot {p['id']}), but shown after it. Check outfit, cake, candles and light, or write \"callback\" in tags")
-    v=[r for r in R if r['m']['kind']=='video']; st=[r for r in R if r['m']['kind']=='still']; print(f"{len(R)} shots, {mmss(T)}, average {T/len(R):.1f}s. Video {sum(r['d'] for r in v):.0f}s, photos {sum(r['d'] for r in st):.0f}s ({100*sum(r['d'] for r in st)/T:.0f}%).")
-    S=jload(P.p('music','song.json'))
-    if S and abs(S['seconds']-T)>1.5: warn.append(f"film is {T:.1f}s but the song is {S['seconds']:.1f}s")
-    if odd: warn.append(f"{len(odd)} clips run at another speed than the film ({P.brief['fps']} fps) and may judder: "+', '.join(f"{r['id']} {r['m']['fps']:g}" for r in odd[:8]))
-    if not lg(P,v[0]['source'] if v else R[0]['source']): warn.append('the log cache is gone, so shake was not checked. Run "hl.py log" again')
-    if P.song() and not os.path.exists(P.song()): bad.append('song not found: '+P.song())
-    if not P.song():
-        if not any(r.get('sound_db') and r['m'].get('audio') for r in R): warn.append('NO SOUND: there is no song and no sound_db, so the film will be silent')
-        if abs(P.brief['length_seconds']-T)>.15*P.brief['length_seconds']: warn.append(f"film is {T:.0f}s, the brief asks for {P.brief['length_seconds']:g}s")
-    warn+=['sound: '+x for x in sound.warn_plan(sound.plan(P,R))]
-    if P.song() and not P.song_ok(): warn.append('the user has not approved this song yet')
-    if not P.brief.get('song_mood'): warn.append('brief.json has no song_mood. Ask: happy, calm or nostalgic?')
-    if not any(p.get('who') for p in P.brief['people']): warn.append('brief.json does not say who anyone is yet')
-    tags={}
-    for r in R:
-        for t in re.split(r'[ ,;]+',r['tags']):
-            if t: tags.setdefault(t,[0,0]); tags[t][0]+=r['d']; tags[t][1]+=1
-    want={p['tag']:p.get('want','') for p in P.brief['people'] if p.get('tag')}; goal={p['tag']:asked(p,T) for p in P.brief['people'] if p.get('tag')}
-    print('Seconds per person (a shot with two people counts for both):')
-    for t,(s,n) in sorted(tags.items(),key=lambda x:-x[1][0]): print(f"   {t:<12} {s:5.1f}s ({100*s/T:.0f}%) in {n} shots"+(f"  (brief: {goal[t]:.0f}s)" if goal.get(t) else f"  (brief: {want[t]})" if want.get(t) else ''))
-    for t,q in goal.items():
-        s=tags.get(t,[0])[0]
-        if q and abs(s-q)>max(3,.25*q): warn.append(f"{t} is seen for {s:.0f}s, the brief asks for {q:.0f}s. That is {abs(s-q):.0f}s too {'little' if s<q else 'much'}")
-    if any(want.values()) and not any(goal.values()): warn.append('the brief has no seconds or share for anyone. Ask how much of the film each person should get')
-    q=str(P.brief.get('more_footage') or '').strip().lower()
-    if not q: warn.append('brief.json does not say if more footage is coming. Ask, phone clips above all')
-    elif not q.startswith(('no','none')): warn.append('more footage is still to come: '+str(P.brief['more_footage'])+'. Wait for it, or tell the user that the cut will change')
-    if P.v2 and not P.brief.get('look_picked'): warn.append('the user has not picked a film look yet. Run hl.py styles')
-    if not P.v2 and any(P.flook[k] for k in('warmth','fade','shadows','color')): warn.append('film_look does nothing yet: this project still uses the colour from before v2.4. Run hl.py grade --redo to switch it over')
-    for t in want:
-        if t not in tags: warn.append(f'nobody tagged {t} appears in the film')
-    for q,l in(('must_have','Must be in the film, confirm by eye'),('leave_out','Must stay out, confirm by eye')):
-        if P.brief.get(q): print(l+':','; '.join(P.brief[q]))
-    for x in bad: print('MUST FIX ',x)
-    for x in warn: print('look at  ',x)
-    print('Ready.' if not bad else f'{len(bad)} must be fixed before rendering.'); return not bad
-def cmd_crop(a):
-    P=Proj(a.project); R=timeline(P); A=P.W/P.H; J=[r for r in R if (not r.get('zoom') or a.redo) and r.get('fit')!='blur' and r['m']['kind']!='song']; U=[(r,u) for r in J for u in(.04,.35,.65,.96)]
-    I=dict(zip([(r['id'],u) for r,u in U],grabs(P,U,a)))
-    ed={}; grp=[]
-    for r in J:
-        Fs=[]
-        for u in(.04,.35,.65,.96):
-            im=I[(r['id'],u)]; q=[f for f in faces(im,22)] if im is not None else []; Fs.append(q)
-        B=np.array([max(q,key=lambda z:z[3])[:4] for q in Fs if q])
-        if len(B)<2: continue
-        if sum(sum(f[3]>.5*max(z[3] for z in q) for f in q)>1 for q in Fs if q)*2>=len(B): grp.append(r['id']); continue   # two or more people share the frame: a machine should not choose who gets cut
-        w,h=r['m']['w'],r['m']['h']; fh=np.median(B[:,3]); top=max(0,B[:,1].min()-.42*fh); bot=min(1,np.median(B[:,1]+B[:,3])+.62*fh); vis=min(1,w/A/h); mx=max(1.,min(1.42 if r['m']['kind']=='video' else 1.9,min(w,h*A)/(P.W*.68)))
-        side=w/h>A*1.2                                                    # a tall film from wide clips: always follow the face sideways
-        if (fh<.13 or bot>.98 and top<.05) and not side: continue         # a wide shot, or already tight
-        z=1. if fh<.13 or bot>.98 and top<.05 else float(np.clip(vis/max(bot-top,.3),1,mx))
-        if z<1.06 and not side: continue
-        bh=vis/z; ed[r['id']]=dict(zoom=f'{z:.2f}',cx=f'{np.median(B[:,0]+B[:,2]/2):.3f}',cy=f'{np.clip(bot-bh/2,bh/2,1-bh/2):.3f}')
-    f=P.p('timeline.csv'); raw=rows(f); K=list(raw[0].keys()); i=0
-    for q in raw:
-        if (q['source'] or '').strip().upper()=='END': continue
-        i+=1; e=ed.get(f'{i:02d}')
-        if e: q.update(e)
-    with open(f+'.part','w',newline='') as o: w=csv.DictWriter(o,K); w.writeheader(); w.writerows(raw)
-    os.replace(f+'.part',f); print(f'{len(ed)} of {len(J)} open shots got a face-led crop in timeline.csv. The rest stay full frame.')
-    for k,e in ed.items(): print('  ',k,R[int(k)-1]['source'],e)
-    if grp: print('Group shots left wide, decide by eye:',', '.join(f"{k} {R[int(k)-1]['source']}" for k in grp))
-    print('Next: hl.py preview. A face cut by the edge or a head touching the top needs a hand-set cx, cy, zoom.')
-# ---------- grade ----------
-def skin_of(ims,sure=False):
-    A=[];W=[];L=[]
-    for im in ims:
-        h,w=im.shape[:2]; rgb=im[...,::-1]; Y=rgb@np.array([.2126,.7152,.0722]); L.append([np.percentile(Y,p) for p in(2,50,98)]+[Y.mean()])
-        for x,y,a,b,_ in faces(im,26,sure):
-            p=rgb[int(max(0,y+.35*b)*h):int((y+.8*b)*h),int(max(0,x+.22*a)*w):int((x+.78*a)*w)].reshape(-1,3).astype(float)
-            if len(p)<60: continue
-            s=p.sum(1); k=(s>np.percentile(s,35))&(s<np.percentile(s,92)); A.append(np.median(p[k],0)); W.append(np.sqrt(a*b))
-    return (None if not A else (np.array(A)*np.array(W)[:,None]).sum(0)/sum(W)),np.mean(L,0)
-def skin_sure(ims):       # skin of the clear faces; of possible faces only to hold their brightness, never to recolour
-    s,l=skin_of(ims,True)
-    if s is not None: return s,l,True
-    s,l=skin_of(ims); return s,l,False
-def patches(im,sure=False):         # the skin area of every face, as slices with the pixels that count
-    h,w=im.shape[:2]; o=[]
-    for x,y,a,b,_ in faces(im,26,sure):
-        s=(slice(int(max(0,y+.35*b)*h),int((y+.8*b)*h)),slice(int(max(0,x+.22*a)*w),int((x+.78*a)*w))); q=im[s].reshape(-1,3).astype(float)
-        if len(q)>=60: g=q.sum(1); o.append((s,(g>np.percentile(g,35))&(g<np.percentile(g,92)),(x,y,a,b)))
-    return o
-def bright(im,s,k): return float(look.enc(look.lin(np.median(im[s].reshape(-1,3)[k],0)[::-1]/255.)@look.Yw))
-LIGHTER=.015             # 4 steps of 255: smaller changes cannot be seen
-def lightened(pairs):    # (label, picture as filmed, same picture after grading): faces that came out lighter
-    out=[]; n=0
-    for l,a,b in pairs:
-        if a is None or b is None: continue
-        if b.shape!=a.shape: b=cv2.resize(b,a.shape[1::-1],interpolation=cv2.INTER_AREA)
-        d=[(bright(b,s,k)-bright(a,s,k),bright(a,s,k)) for s,k,_ in patches(a)]; n+=len(d)
-        if d and max(d)[0]>LIGHTER: out.append((l,max(d)))
-    return n,out
-def spill(im,p):         # share of the picture that has the face's colour but lies away from people
-    q=cv2.resize(im,(320,int(320*im.shape[0]/im.shape[1])),interpolation=cv2.INTER_AREA); h,w=q.shape[:2]; m,_=look.windows(*look.lch(look.balance(q[...,::-1].reshape(-1,3)/255.,p)),p); m=m.reshape(h,w)
-    for x,y,a,b in [f[:4] for f in faces(im,20)]: m[int(max(0,y-.6*b)*h):int(min(1,y+6*b)*h),int(max(0,x-1.3*a)*w):int(min(1,x+2.3*a)*w)]=0
-    return float((m>.4).mean())
-def spread(ims):         # how wide the hue range of the faces is
-    H=[]
-    for im in ims:
-        for s,k,_ in patches(im,True): q=im[s].reshape(-1,3)[k][:,::-1]/255.; h=look.lch(look.lin(q))[2]; c=np.median(h); H.append(np.percentile(np.abs(look.dh(h,c)),85))
-    return float(np.median(H))+3 if H else None
-def grades(P,R):
-    G=jload(P.p('grade','measured.json'),{}); O=jload(P.p('grade','overrides.json'),{}); out={}
-    for r in R:
-        k=key(r); p=dict(G[k]) if k in G else None; c=[(abs(float(q.split('@')[1])-r['tin']),q) for q in O if '@' in q and q.split('@')[0]==r['source']]
-        o=O.get(k) or (O[min(c)[1]] if c and min(c)[0]<3 else O.get(r['source']))
-        if p and o: p.update(o)
-        if p and p.get('v')==2 and len(p.get('skin') or [0]*3)<3: p['skin']=list(p['skin'])+[float(look.lch(look.balance(np.full((1,3),.5),p))[0][0])]
-        if p and p.get('v')==2: p['f']={k:float(P.flook[k]) for k in('warmth','fade','shadows','color')}      # one look for every clip and every camera
-        out[r['id']]=p
-    return out
-def cmd_grade(a):
-    P=Proj(a.project)
-    if a.redo and not a.set and not P.v2: 
-        P.cfg['color']=2; jsave(P.cfg,P.p('project.json')); P.v2=True; print('This project now uses the colour from v2.4. Its films will look different from before.'); o=P.p('grade','overrides.json')
-        if os.path.exists(o): os.replace(o,P.p('grade','overrides_before_v2.4.json')); print('Colour fixes set by hand were made for the old colour. They are kept in grade/overrides_before_v2.4.json and no longer used.')
-    if a.set:
-        O=jload(P.p('grade','overrides.json'),{}); k=a.set[0]; k=k if '@' not in k else '%s@%.2f'%(k.split('@')[0],float(k.split('@')[1])); q=O.setdefault(k,{})
-        if P.src(k.split('@')[0]) and a.set[1:]==['clear']: O.pop(k)
+        if r['m']['kind'] == 'still':
+            im = still(P, r['m'], 1600)
+            cv2.imwrite(
+                c,
+                cv2.resize(im, None, fx=960 / im.shape[1], fy=960 / im.shape[1], interpolation=cv2.INTER_AREA),
+                [1, 92],
+            )
         else:
-            for s in a.set[1:]: n,v=s.split('='); q[n]=[float(x) for x in v.split(',')] if ',' in v else float(v)
-        jsave(O,P.p('grade','overrides.json')); print('Saved. It stays with this moment even if shots are renumbered:',k,O.get(k)); q=O.get(k) or {}
-        if P.v2 and q.get('exp',1)>1.02 and not q.get('lighten'): print('Faces keep the brightness they were filmed with while the rest gets brighter. If the user wants the face lighter too, add lighten=1')
-        return
-    R=[r for r in timeline(P)]; G={} if a.redo else jload(P.p('grade','measured.json'),{}); T=[r for r in R if key(r) not in G]; st={}
-    U=[(r,u) for r in T for u in((.5,) if r['m']['kind']=='still' else(.05,.5,.95))]
-    I=grabs(P,U,a)
-    for r in T: q=[i for (z,_),i in zip(U,I) if z is r and i is not None]; s,l,o=skin_sure(q) if P.v2 else (*skin_of(q),True); st[r['id']]=dict(skin=s if s is None or not P.v2 else np.array(s),lum=l.tolist(),sure=o)
-    C={}; lk=P.look
-    for r in T:
-        s=st[r['id']]['skin']
-        if s is not None and st[r['id']]['sure']: C.setdefault(r['source'],[]).append(s)
-    for r in T:
-        q=st[r['id']]; own=q['skin'] is not None
-        maybe=own and not q['sure']
-        if r['source'] in C and not maybe:          # share half of the correction across one clip, so its shots match
-            m=look.lin(np.mean(C[r['source']],0)/255); l=look.lin(q['skin']/255) if own else m; x=.5*l/l.sum()+.5*m/m.sum(); q['skin']=(look.enc(x*l.sum()/x.sum())*255).tolist()
-        q['own']=own and not maybe; im=[i for (z,_),i in zip(U,I) if z is r and i is not None][0]; _,c,_=look.lch(look.lin(cv2.resize(im,(64,36))[...,::-1].reshape(-1,3)/255.)); sat=round(float(np.clip(.066/max(np.percentile(c,75),.02),1.0,1.22)),2)
-        if P.v2: q['people']=bool(r['tags']) or r['source'] in C or maybe; q['maybe']=maybe; q['spread']=spread([i for (z,_),i in zip(U,I) if z is r and i is not None]); G[key(r)]=look.params2(q,min(sat,1.12),lk['skin_luma'],lk['skin_hue'],lk['skin_chroma'],lk['skin_even'],bool(lk['lighten_faces']))
-        else: G[key(r)]=look.params(q,lk['skin_luma'],lk['skin_hue'],lk['skin_chroma'],sat,lk['skin_even'])
-    jsave(G,P.p('grade','measured.json')); g=grades(P,R); H=[]; F2=[]; sp=[]
+            s, o = seek(P, r['m'], t)
+            run(
+                ['ffmpeg', '-v', 'quiet', '-y']
+                + s
+                + [
+                    '-vf',
+                    ','.join([f'trim=start={o:.4f}'] + pre_vf(r['m'], 'scale=960:-2')),
+                    '-frames:v',
+                    '1',
+                    '-q:v',
+                    '2',
+                    c[:-4] + f'_{threading.get_ident()}.jpg',
+                ]
+            )
+            q = c[:-4] + f'_{threading.get_ident()}.jpg'
+            os.path.exists(q) and os.replace(q, c)
+    im = cv2.imread(c)
+    if im is None and r['m']['kind'] == 'video' and u > 0 and t > r['m']['dur'] - 0.6:
+        return grab(P, r, u - 0.08)
+    return im
+
+
+def grabs(P, U, a):  # many frames at once, within the time budget
+    R = {(q[0]['id'], q[1]): im for q, im in pool(lambda q: (q, grab(P, *q)), U, a.budget, a.jobs, True)}
+    if len(R) < len(U):
+        print(f'{len(R)} of {len(U)} pictures ready. Run the same command again to continue.')
+        sys.exit()
+    return [R[(r['id'], u)] for r, u in U]
+
+
+def view(P, r, im, u, W=480):
+    A = P.W / P.H
+    H = int(W / A)
+    if r.get('fit') == 'blur':
+        return blurfit(im, W, H)
+    h, w = im.shape[:2]
+    z = r['z'] * (1 + 0.05 * u) if r['m']['kind'] == 'still' else r['z']
+    x, y, bw, bh = window(r, w, h, A, u, z)
+    return cv2.resize(
+        im[int(y) : int(np.ceil(y + bh)), int(x) : int(np.ceil(x + bw))], (W, H), interpolation=cv2.INTER_AREA
+    )
+
+
+def asked(p, T):  # seconds the brief wants for one person: "seconds": 40, or "share": "30%"
+    if p.get('seconds'):
+        return ts(p['seconds'])
+    s = str(p.get('share') or '').strip()
+    if not s:
+        return 0.0
+    try:
+        v = float(s.rstrip('% '))
+        return T * (v / 100 if '%' in s or v > 1 else v)
+    except ValueError:
+        die(f'brief.json: share "{s}" for {p.get("tag")} is not a number. Write 30% or 0.3')
+
+
+def cmd_check(a):
+    P = Proj(a.project)
+    R = timeline(P)
+    bad = []
+    warn = []
+    A = P.W / P.H
+    T = R[-1]['t0'] + R[-1]['d']
+    U = []
+    odd = []
+    for i, r in enumerate(R):
+        w = lambda s: warn.append(f"{r['id']} {mmss(r['t0'])} {r['source']}: {s}")
+        m = r['m']
+        if m['kind'] == 'song':
+            bad.append(f"{r['id']}: {r['source']} is music, not a shot")
+            continue
+        if m['kind'] == 'video':
+            e = r['tin'] + (r['n'] + r['tail']) / float(P.fps) * r['sp']
+            if e > m['dur'] + 0.05:
+                bad.append(
+                    f"{r['id']} {mmss(r['t0'])} {r['source']}: needs footage up to {e:.2f}s but the clip ends at {m['dur']:.2f}s"
+                )
+            if r['sp'] == 1 and abs(m['fps'] / float(P.fps) - round(m['fps'] / float(P.fps))) > 0.04:
+                odd.append(r)
+            if m['fps'] * 1 / r['sp'] < float(P.fps) * 0.97 and r['sp'] < 1:
+                w(f"slow motion from {m['fps']:g} fps footage will repeat frames")
+            for q, s, z in U:
+                if q == r['source'] and min(z, e) - max(s, r['tin']) > 0.3:
+                    w('uses the same moment as an earlier shot')
+            U.append((r['source'], r['tin'], e))
+            L = lg(P, r['source'])
+            if L and L['windows']:
+                q = [x['shake'] for x in L['windows'] if r['tin'] - 1.1 <= x['t'] <= max(r['tin'], e - 1.6)]
+                if q and np.median(q) * (0.75 if r['sp'] < 1 else 1) > 75:
+                    w(f'shaky (about {np.median(q):.0f} px). Try a steadier window from log/clips.csv')
+            p = R[i - 1] if i else None
+            if (
+                p
+                and p['source'] == r['source']
+                and abs(p['tin'] + p['d'] * p['sp'] - r['tin']) < 8
+                and not r['xf']
+                and abs(p['z'] - r['z']) < 0.3
+                and p.get('fit') == r.get('fit')
+            ):
+                w('cuts to the same clip and framing as the shot before. Looks like a stutter')
+        if i > 1 and all(R[i - j]['m']['kind'] == 'still' for j in range(3)) and not r['xf']:
+            w('third photo in a row')
+        if r['d'] < 1:
+            w(f"only {r['d']:.1f}s long")
+        if r['d'] > 7 and i < len(R) - 1:
+            w(f"{r['d']:.1f}s is a long hold")
+        if 'w' in m and r.get('fit') != 'blur':
+            bw = min(m['w'], m['h'] * A) / r['z']
+            if bw < P.W * 0.62:
+                w(f'crop is only {bw:.0f} px wide for a {P.W} px film. Will look soft')
+            if m['h'] > m['w'] and A > 1 and r['z'] >= 1 and not r.get('cy'):
+                w('vertical source in a wide film: set cy, or fit=blur')
+        if m.get('hdr') and not pre_vf(m):
+            w('HDR phone clip, and this ffmpeg cannot convert it. Colours will look washed out')
+    c = [r for r in R if 'callback' not in (r['tags'] + r['what']).lower()]
+    last = {}  # compared per camera, because two cameras rarely share a clock
+    for r in c:
+        cam = tuple(
+            r['m'].get(q) for q in (('cam', 'kind', 'w', 'h', 'fps') if r['m']['kind'] == 'video' else ('cam', 'kind'))
+        )
+        p = last.get(cam)
+        late = (p['m']['taken'] - r['m']['taken']) / 60 if p else 0
+        last[cam] = r
+        if late > 30:
+            warn.append(
+                f"{r['id']} {mmss(r['t0'])} {r['source']}: filmed {late:.0f} min before {p['source']} (shot {p['id']}), but shown after it. Check outfit, cake, candles and light, or write \"callback\" in tags"
+            )
+    v = [r for r in R if r['m']['kind'] == 'video']
+    st = [r for r in R if r['m']['kind'] == 'still']
+    print(
+        f"{len(R)} shots, {mmss(T)}, average {T/len(R):.1f}s. Video {sum(r['d'] for r in v):.0f}s, photos {sum(r['d'] for r in st):.0f}s ({100*sum(r['d'] for r in st)/T:.0f}%)."
+    )
+    S = jload(P.p('music', 'song.json'))
+    if S and abs(S['seconds'] - T) > 1.5:
+        warn.append(f"film is {T:.1f}s but the song is {S['seconds']:.1f}s")
+    if odd:
+        warn.append(
+            f"{len(odd)} clips run at another speed than the film ({P.brief['fps']} fps) and may judder: "
+            + ', '.join(f"{r['id']} {r['m']['fps']:g}" for r in odd[:8])
+        )
+    if not lg(P, v[0]['source'] if v else R[0]['source']):
+        warn.append('the log cache is gone, so shake was not checked. Run "hl.py log" again')
+    if P.song() and not os.path.exists(P.song()):
+        bad.append('song not found: ' + P.song())
+    if not P.song():
+        if not any(r.get('sound_db') and r['m'].get('audio') for r in R):
+            warn.append('NO SOUND: there is no song and no sound_db, so the film will be silent')
+        if abs(P.brief['length_seconds'] - T) > 0.15 * P.brief['length_seconds']:
+            warn.append(f"film is {T:.0f}s, the brief asks for {P.brief['length_seconds']:g}s")
+    warn += ['sound: ' + x for x in sound.warn_plan(sound.plan(P, R))]
+    if P.song() and not P.song_ok():
+        warn.append('the user has not approved this song yet')
+    if not P.brief.get('song_mood'):
+        warn.append('brief.json has no song_mood. Ask: happy, calm or nostalgic?')
+    if not any(p.get('who') for p in P.brief['people']):
+        warn.append('brief.json does not say who anyone is yet')
+    tags = {}
     for r in R:
-        for u in((.5,) if r['m']['kind']=='still' else(.05,.5,.95)):
-            im=grab(P,r,u)
-            if im is None: continue
-            im=cv2.resize(im,(640,int(640*r['m']['h']/r['m']['w'])),interpolation=cv2.INTER_AREA); gr=look.apply(im,g[r['id']]); s,_=skin_of([gr]); F2.append((r['id'],im,gr))
-            if u==.5 and g[r['id']].get('own'): sp.append((r['id'],spill(im,g[r['id']])))
-            if s is not None: y=look.lin(s/255); L,c,h=look.lch(y[None]); H.append((r,float(look.enc(y@look.Yw)),float(h[0])))
+        for t in re.split(r'[ ,;]+', r['tags']):
+            if t:
+                tags.setdefault(t, [0, 0])
+                tags[t][0] += r['d']
+                tags[t][1] += 1
+    want = {p['tag']: p.get('want', '') for p in P.brief['people'] if p.get('tag')}
+    goal = {p['tag']: asked(p, T) for p in P.brief['people'] if p.get('tag')}
+    print('Seconds per person (a shot with two people counts for both):')
+    for t, (s, n) in sorted(tags.items(), key=lambda x: -x[1][0]):
+        print(
+            f"   {t:<12} {s:5.1f}s ({100*s/T:.0f}%) in {n} shots"
+            + (f"  (brief: {goal[t]:.0f}s)" if goal.get(t) else f"  (brief: {want[t]})" if want.get(t) else '')
+        )
+    for t, q in goal.items():
+        s = tags.get(t, [0])[0]
+        if q and abs(s - q) > max(3, 0.25 * q):
+            warn.append(
+                f"{t} is seen for {s:.0f}s, the brief asks for {q:.0f}s. That is {abs(s-q):.0f}s too {'little' if s<q else 'much'}"
+            )
+    if any(want.values()) and not any(goal.values()):
+        warn.append('the brief has no seconds or share for anyone. Ask how much of the film each person should get')
+    q = str(P.brief.get('more_footage') or '').strip().lower()
+    if not q:
+        warn.append('brief.json does not say if more footage is coming. Ask, phone clips above all')
+    elif not q.startswith(('no', 'none')):
+        warn.append(
+            'more footage is still to come: '
+            + str(P.brief['more_footage'])
+            + '. Wait for it, or tell the user that the cut will change'
+        )
+    if P.v2 and not P.brief.get('look_picked'):
+        warn.append('the user has not picked a film look yet. Run hl.py styles')
+    if not P.v2 and any(P.flook[k] for k in ('warmth', 'fade', 'shadows', 'color')):
+        warn.append(
+            'film_look does nothing yet: this project still uses the colour from before v2.4. Run hl.py grade --redo to switch it over'
+        )
+    for t in want:
+        if t not in tags:
+            warn.append(f'nobody tagged {t} appears in the film')
+    for q, l in (('must_have', 'Must be in the film, confirm by eye'), ('leave_out', 'Must stay out, confirm by eye')):
+        if P.brief.get(q):
+            print(l + ':', '; '.join(P.brief[q]))
+    for x in bad:
+        print('MUST FIX ', x)
+    for x in warn:
+        print('look at  ', x)
+    print('Ready.' if not bad else f'{len(bad)} must be fixed before rendering.')
+    return not bad
+
+
+def cmd_crop(a):
+    P = Proj(a.project)
+    R = timeline(P)
+    A = P.W / P.H
+    J = [r for r in R if (not r.get('zoom') or a.redo) and r.get('fit') != 'blur' and r['m']['kind'] != 'song']
+    U = [(r, u) for r in J for u in (0.04, 0.35, 0.65, 0.96)]
+    I = dict(zip([(r['id'], u) for r, u in U], grabs(P, U, a)))
+    ed = {}
+    grp = []
+    for r in J:
+        Fs = []
+        for u in (0.04, 0.35, 0.65, 0.96):
+            im = I[(r['id'], u)]
+            q = [f for f in faces(im, 22)] if im is not None else []
+            Fs.append(q)
+        B = np.array([max(q, key=lambda z: z[3])[:4] for q in Fs if q])
+        if len(B) < 2:
+            continue
+        if sum(sum(f[3] > 0.5 * max(z[3] for z in q) for f in q) > 1 for q in Fs if q) * 2 >= len(B):
+            grp.append(r['id'])
+            continue  # two or more people share the frame: a machine should not choose who gets cut
+        w, h = r['m']['w'], r['m']['h']
+        fh = np.median(B[:, 3])
+        top = max(0, B[:, 1].min() - 0.42 * fh)
+        bot = min(1, np.median(B[:, 1] + B[:, 3]) + 0.62 * fh)
+        vis = min(1, w / A / h)
+        mx = max(1.0, min(1.42 if r['m']['kind'] == 'video' else 1.9, min(w, h * A) / (P.W * 0.68)))
+        side = w / h > A * 1.2  # a tall film from wide clips: always follow the face sideways
+        if (fh < 0.13 or bot > 0.98 and top < 0.05) and not side:
+            continue  # a wide shot, or already tight
+        z = 1.0 if fh < 0.13 or bot > 0.98 and top < 0.05 else float(np.clip(vis / max(bot - top, 0.3), 1, mx))
+        if z < 1.06 and not side:
+            continue
+        bh = vis / z
+        ed[r['id']] = dict(
+            zoom=f'{z:.2f}', cx=f'{np.median(B[:,0]+B[:,2]/2):.3f}', cy=f'{np.clip(bot-bh/2,bh/2,1-bh/2):.3f}'
+        )
+    f = P.p('timeline.csv')
+    raw = rows(f)
+    K = list(raw[0].keys())
+    i = 0
+    for q in raw:
+        if (q['source'] or '').strip().upper() == 'END':
+            continue
+        i += 1
+        e = ed.get(f'{i:02d}')
+        if e:
+            q.update(e)
+    with open(f + '.part', 'w', newline='') as o:
+        w = csv.DictWriter(o, K)
+        w.writeheader()
+        w.writerows(raw)
+    os.replace(f + '.part', f)
+    print(f'{len(ed)} of {len(J)} open shots got a face-led crop in timeline.csv. The rest stay full frame.')
+    for k, e in ed.items():
+        print('  ', k, R[int(k) - 1]['source'], e)
+    if grp:
+        print('Group shots left wide, decide by eye:', ', '.join(f"{k} {R[int(k)-1]['source']}" for k in grp))
+    print('Next: hl.py preview. A face cut by the edge or a head touching the top needs a hand-set cx, cy, zoom.')
+
+
+# ---------- grade ----------
+def skin_of(ims, sure=False):
+    A = []
+    W = []
+    L = []
+    for im in ims:
+        h, w = im.shape[:2]
+        rgb = im[..., ::-1]
+        Y = rgb @ np.array([0.2126, 0.7152, 0.0722])
+        L.append([np.percentile(Y, p) for p in (2, 50, 98)] + [Y.mean()])
+        for x, y, a, b, _ in faces(im, 26, sure):
+            p = (
+                rgb[
+                    int(max(0, y + 0.35 * b) * h) : int((y + 0.8 * b) * h),
+                    int(max(0, x + 0.22 * a) * w) : int((x + 0.78 * a) * w),
+                ]
+                .reshape(-1, 3)
+                .astype(float)
+            )
+            if len(p) < 60:
+                continue
+            s = p.sum(1)
+            k = (s > np.percentile(s, 35)) & (s < np.percentile(s, 92))
+            A.append(np.median(p[k], 0))
+            W.append(np.sqrt(a * b))
+    return (None if not A else (np.array(A) * np.array(W)[:, None]).sum(0) / sum(W)), np.mean(L, 0)
+
+
+def skin_sure(ims):  # skin of the clear faces; of possible faces only to hold their brightness, never to recolour
+    s, l = skin_of(ims, True)
+    if s is not None:
+        return s, l, True
+    s, l = skin_of(ims)
+    return s, l, False
+
+
+def patches(im, sure=False):  # the skin area of every face, as slices with the pixels that count
+    h, w = im.shape[:2]
+    o = []
+    for x, y, a, b, _ in faces(im, 26, sure):
+        s = (
+            slice(int(max(0, y + 0.35 * b) * h), int((y + 0.8 * b) * h)),
+            slice(int(max(0, x + 0.22 * a) * w), int((x + 0.78 * a) * w)),
+        )
+        q = im[s].reshape(-1, 3).astype(float)
+        if len(q) >= 60:
+            g = q.sum(1)
+            o.append((s, (g > np.percentile(g, 35)) & (g < np.percentile(g, 92)), (x, y, a, b)))
+    return o
+
+
+def bright(im, s, k):
+    return float(look.enc(look.lin(np.median(im[s].reshape(-1, 3)[k], 0)[::-1] / 255.0) @ look.Yw))
+
+
+LIGHTER = 0.015  # 4 steps of 255: smaller changes cannot be seen
+
+
+def lightened(pairs):  # (label, picture as filmed, same picture after grading): faces that came out lighter
+    out = []
+    n = 0
+    for l, a, b in pairs:
+        if a is None or b is None:
+            continue
+        if b.shape != a.shape:
+            b = cv2.resize(b, a.shape[1::-1], interpolation=cv2.INTER_AREA)
+        d = [(bright(b, s, k) - bright(a, s, k), bright(a, s, k)) for s, k, _ in patches(a)]
+        n += len(d)
+        if d and max(d)[0] > LIGHTER:
+            out.append((l, max(d)))
+    return n, out
+
+
+def spill(im, p):  # share of the picture that has the face's colour but lies away from people
+    q = cv2.resize(im, (320, int(320 * im.shape[0] / im.shape[1])), interpolation=cv2.INTER_AREA)
+    h, w = q.shape[:2]
+    m, _ = look.windows(*look.lch(look.balance(q[..., ::-1].reshape(-1, 3) / 255.0, p)), p)
+    m = m.reshape(h, w)
+    for x, y, a, b in [f[:4] for f in faces(im, 20)]:
+        m[
+            int(max(0, y - 0.6 * b) * h) : int(min(1, y + 6 * b) * h),
+            int(max(0, x - 1.3 * a) * w) : int(min(1, x + 2.3 * a) * w),
+        ] = 0
+    return float((m > 0.4).mean())
+
+
+def spread(ims):  # how wide the hue range of the faces is
+    H = []
+    for im in ims:
+        for s, k, _ in patches(im, True):
+            q = im[s].reshape(-1, 3)[k][:, ::-1] / 255.0
+            h = look.lch(look.lin(q))[2]
+            c = np.median(h)
+            H.append(np.percentile(np.abs(look.dh(h, c)), 85))
+    return float(np.median(H)) + 3 if H else None
+
+
+def grades(P, R):
+    G = jload(P.p('grade', 'measured.json'), {})
+    O = jload(P.p('grade', 'overrides.json'), {})
+    out = {}
+    for r in R:
+        k = key(r)
+        p = dict(G[k]) if k in G else None
+        c = [(abs(float(q.split('@')[1]) - r['tin']), q) for q in O if '@' in q and q.split('@')[0] == r['source']]
+        o = O.get(k) or (O[min(c)[1]] if c and min(c)[0] < 3 else O.get(r['source']))
+        if p and o:
+            p.update(o)
+        if p and p.get('v') == 2 and len(p.get('skin') or [0] * 3) < 3:
+            p['skin'] = list(p['skin']) + [float(look.lch(look.balance(np.full((1, 3), 0.5), p))[0][0])]
+        if p and p.get('v') == 2:
+            p['f'] = {
+                k: float(P.flook[k]) for k in ('warmth', 'fade', 'shadows', 'color')
+            }  # one look for every clip and every camera
+        out[r['id']] = p
+    return out
+
+
+def cmd_grade(a):
+    P = Proj(a.project)
+    if a.redo and not a.set and not P.v2:
+        P.cfg['color'] = 2
+        jsave(P.cfg, P.p('project.json'))
+        P.v2 = True
+        print('This project now uses the colour from v2.4. Its films will look different from before.')
+        o = P.p('grade', 'overrides.json')
+        if os.path.exists(o):
+            os.replace(o, P.p('grade', 'overrides_before_v2.4.json'))
+            print(
+                'Colour fixes set by hand were made for the old colour. They are kept in grade/overrides_before_v2.4.json and no longer used.'
+            )
+    if a.set:
+        O = jload(P.p('grade', 'overrides.json'), {})
+        k = a.set[0]
+        k = k if '@' not in k else '%s@%.2f' % (k.split('@')[0], float(k.split('@')[1]))
+        q = O.setdefault(k, {})
+        if P.src(k.split('@')[0]) and a.set[1:] == ['clear']:
+            O.pop(k)
+        else:
+            for s in a.set[1:]:
+                n, v = s.split('=')
+                q[n] = [float(x) for x in v.split(',')] if ',' in v else float(v)
+        jsave(O, P.p('grade', 'overrides.json'))
+        print('Saved. It stays with this moment even if shots are renumbered:', k, O.get(k))
+        q = O.get(k) or {}
+        if P.v2 and q.get('exp', 1) > 1.02 and not q.get('lighten'):
+            print(
+                'Faces keep the brightness they were filmed with while the rest gets brighter. If the user wants the face lighter too, add lighten=1'
+            )
+        return
+    R = [r for r in timeline(P)]
+    G = {} if a.redo else jload(P.p('grade', 'measured.json'), {})
+    T = [r for r in R if key(r) not in G]
+    st = {}
+    U = [(r, u) for r in T for u in ((0.5,) if r['m']['kind'] == 'still' else (0.05, 0.5, 0.95))]
+    I = grabs(P, U, a)
+    for r in T:
+        q = [i for (z, _), i in zip(U, I) if z is r and i is not None]
+        s, l, o = skin_sure(q) if P.v2 else (*skin_of(q), True)
+        st[r['id']] = dict(skin=s if s is None or not P.v2 else np.array(s), lum=l.tolist(), sure=o)
+    C = {}
+    lk = P.look
+    for r in T:
+        s = st[r['id']]['skin']
+        if s is not None and st[r['id']]['sure']:
+            C.setdefault(r['source'], []).append(s)
+    for r in T:
+        q = st[r['id']]
+        own = q['skin'] is not None
+        maybe = own and not q['sure']
+        if r['source'] in C and not maybe:  # share half of the correction across one clip, so its shots match
+            m = look.lin(np.mean(C[r['source']], 0) / 255)
+            l = look.lin(q['skin'] / 255) if own else m
+            x = 0.5 * l / l.sum() + 0.5 * m / m.sum()
+            q['skin'] = (look.enc(x * l.sum() / x.sum()) * 255).tolist()
+        q['own'] = own and not maybe
+        im = [i for (z, _), i in zip(U, I) if z is r and i is not None][0]
+        _, c, _ = look.lch(look.lin(cv2.resize(im, (64, 36))[..., ::-1].reshape(-1, 3) / 255.0))
+        sat = round(float(np.clip(0.066 / max(np.percentile(c, 75), 0.02), 1.0, 1.22)), 2)
+        if P.v2:
+            q['people'] = bool(r['tags']) or r['source'] in C or maybe
+            q['maybe'] = maybe
+            q['spread'] = spread([i for (z, _), i in zip(U, I) if z is r and i is not None])
+            G[key(r)] = look.params2(
+                q,
+                min(sat, 1.12),
+                lk['skin_luma'],
+                lk['skin_hue'],
+                lk['skin_chroma'],
+                lk['skin_even'],
+                bool(lk['lighten_faces']),
+            )
+        else:
+            G[key(r)] = look.params(q, lk['skin_luma'], lk['skin_hue'], lk['skin_chroma'], sat, lk['skin_even'])
+    jsave(G, P.p('grade', 'measured.json'))
+    g = grades(P, R)
+    H = []
+    F2 = []
+    sp = []
+    for r in R:
+        for u in ((0.5,) if r['m']['kind'] == 'still' else (0.05, 0.5, 0.95)):
+            im = grab(P, r, u)
+            if im is None:
+                continue
+            im = cv2.resize(im, (640, int(640 * r['m']['h'] / r['m']['w'])), interpolation=cv2.INTER_AREA)
+            gr = look.apply(im, g[r['id']])
+            s, _ = skin_of([gr])
+            F2.append((r['id'], im, gr))
+            if u == 0.5 and g[r['id']].get('own'):
+                sp.append((r['id'], spill(im, g[r['id']])))
+            if s is not None:
+                y = look.lin(s / 255)
+                L, c, h = look.lch(y[None])
+                H.append((r, float(look.enc(y @ look.Yw)), float(h[0])))
     print(f'{len(T)} shots measured, {len(R)-len(T)} kept.')
-    n,X=lightened(F2); ok={r['id'] for r in R if g[r['id']].get('lighten')}; W={}
-    for i,(d,f) in X:
-        if i not in ok: W[i]=max(W.get(i,(0,0)),(d,f))
-    print(f"Faces compared with how they were filmed: {n} in {len({i for i,a,_ in F2 if patches(a)})} shots. Lighter than filmed: {len(W) or 'none'}"+(f". Allowed by the user: {len({i for i,_ in X}&ok)}" if ok else ''))
-    for i,(d,f) in W.items(): print(f"look at   {i} {key(R[int(i)-1])}: a face came out lighter than filmed, {f:.2f} to {f+d:.2f}"+('' if P.v2 else '. Colour from before v2.4 does this. hl.py grade --redo fixes it'))
-    for i,q in sp:
-        if q>.06: print(f"look at   {i} {key(R[int(i)-1])}: {100*q:.0f}% of the picture has the colour of the face but is away from people. Food, wood or leaves may shift with the skin. Check by eye. If so: hl.py grade --set {key(R[int(i)-1])} own=0")
-    if H and P.v2: print(f'Skin hue after grading: {np.median([x[2] for x in H]):.0f} (near 20 is pink, near 75 is yellow)')
+    n, X = lightened(F2)
+    ok = {r['id'] for r in R if g[r['id']].get('lighten')}
+    W = {}
+    for i, (d, f) in X:
+        if i not in ok:
+            W[i] = max(W.get(i, (0, 0)), (d, f))
+    print(
+        f"Faces compared with how they were filmed: {n} in {len({i for i,a,_ in F2 if patches(a)})} shots. Lighter than filmed: {len(W) or 'none'}"
+        + (f". Allowed by the user: {len({i for i,_ in X}&ok)}" if ok else '')
+    )
+    for i, (d, f) in W.items():
+        print(
+            f"look at   {i} {key(R[int(i)-1])}: a face came out lighter than filmed, {f:.2f} to {f+d:.2f}"
+            + ('' if P.v2 else '. Colour from before v2.4 does this. hl.py grade --redo fixes it')
+        )
+    for i, q in sp:
+        if q > 0.06:
+            print(
+                f"look at   {i} {key(R[int(i)-1])}: {100*q:.0f}% of the picture has the colour of the face but is away from people. Food, wood or leaves may shift with the skin. Check by eye. If so: hl.py grade --set {key(R[int(i)-1])} own=0"
+            )
+    if H and P.v2:
+        print(f'Skin hue after grading: {np.median([x[2] for x in H]):.0f} (near 20 is pink, near 75 is yellow)')
     if H and not P.v2:
-        print(f'Faces after grading: brightness {np.median([x[1] for x in H]):.2f} (target {lk["skin_luma"]}), skin hue {np.median([x[2] for x in H]):.0f} (target {lk["skin_hue"]:g}; near 20 is pink, near 75 is yellow)')
+        print(
+            f'Faces after grading: brightness {np.median([x[1] for x in H]):.2f} (target {lk["skin_luma"]}), skin hue {np.median([x[2] for x in H]):.0f} (target {lk["skin_hue"]:g}; near 20 is pink, near 75 is yellow)'
+        )
         for r in R:
-            q=[x for x in H if x[0] is r]
-            if q and (abs(look.dh(np.median([x[2] for x in q]),lk['skin_hue']))>15 or abs(np.median([x[1] for x in q])-lk['skin_luma'])>.14): print(f"look at   {r['id']} {key(r)}: brightness {np.median([x[1] for x in q]):.2f}, hue {np.median([x[2] for x in q]):.0f}")
-def cmd_styles(a):       # three looks on the user's own clips. The user picks, before the first full render
-    P=Proj(a.project); N=list(look.LOOKS)
+            q = [x for x in H if x[0] is r]
+            if q and (
+                abs(look.dh(np.median([x[2] for x in q]), lk['skin_hue'])) > 15
+                or abs(np.median([x[1] for x in q]) - lk['skin_luma']) > 0.14
+            ):
+                print(
+                    f"look at   {r['id']} {key(r)}: brightness {np.median([x[1] for x in q]):.2f}, hue {np.median([x[2] for x in q]):.0f}"
+                )
+
+
+def cmd_styles(a):  # three looks on the user's own clips. The user picks, before the first full render
+    P = Proj(a.project)
+    N = list(look.LOOKS)
     if a.pick or a.set:
-        f=dict(P.flook)
+        f = dict(P.flook)
         if a.pick:
-            n=N[int(a.pick)-1] if a.pick.isdigit() and 0<int(a.pick)<=len(N) else a.pick.lower()
-            if n not in N: die('pick 1, 2 or 3: '+', '.join(N))
-            f=dict(name=n,**look.LOOKS[n])
+            n = N[int(a.pick) - 1] if a.pick.isdigit() and 0 < int(a.pick) <= len(N) else a.pick.lower()
+            if n not in N:
+                die('pick 1, 2 or 3: ' + ', '.join(N))
+            f = dict(name=n, **look.LOOKS[n])
         for s in a.set or []:
-            k,_,v=s.partition('=')
-            if k not in('warmth','fade','shadows','color'): die('settings are warmth, fade, shadows and color, from -1 to 1. fade starts at 0')
-            f[k]=float(np.clip(float(v),0 if k=='fade' else -1,1)); f['name']=(f.get('name') or 'clean').replace(' adjusted','')+' adjusted'
-        B=jload(P.p('brief.json')); B['film_look']=f; B['look_picked']=True; jsave(B,P.p('brief.json')); print('Film look picked by the user, for every clip:',f); return
-    J=[]
+            k, _, v = s.partition('=')
+            if k not in ('warmth', 'fade', 'shadows', 'color'):
+                die('settings are warmth, fade, shadows and color, from -1 to 1. fade starts at 0')
+            f[k] = float(np.clip(float(v), 0 if k == 'fade' else -1, 1))
+            f['name'] = (f.get('name') or 'clean').replace(' adjusted', '') + ' adjusted'
+        B = jload(P.p('brief.json'))
+        B['film_look'] = f
+        B['look_picked'] = True
+        jsave(B, P.p('brief.json'))
+        print('Film look picked by the user, for every clip:', f)
+        return
+    J = []
     for s in a.spans:
-        k,_,u=s.partition('@'); k=P.name(k); J.append((k,ts(u) if u else 0.))
-    if not J:                 # the clearest face in three different clips, then a view without people
-        W=[];V=[]
-        for k,m in P.media.items():
-            L=lg(P,k) if m['kind']=='video' and not m.get('bad') else None
-            for w in (L or {}).get('windows',[]):
-                if w['seen']>.6: W.append((min(w['face'],.45)*w['seen']-min(w['shake'],90)/400,k,w['t']+1))
-                elif not w['seen']: V.append((min(w['sharp'],400)/400-min(w['shake'],90)/90,k,w['t']+1))
-        for Q,n in((sorted(W,reverse=True),2),(sorted(V,reverse=True),1),(sorted(W+V,reverse=True),3)):
-            for _,k,u in Q:
-                if n and len(J)<3 and k not in [x[0] for x in J]: J.append((k,u)); n-=1
-    if not J: die('no clip to show yet. Run hl.py log first, or name moments: hl.py styles CLIP@3')
-    C=[]; w=480; bad=[]
-    for i,(k,u) in enumerate(J):
-        m=P.src(k); r=dict(id=str(i),source=k,m=m,tin=u,n=1,sp=1.,z=1.,tags='')
-        if m['kind']=='video' and 'full' not in m: q=probe(P.path(m)); m['full']=q.get('full') if isinstance(q,dict) else None
-        im=grab(P,r,0)
-        if im is None: die(f'cannot read {k} at {u:g}s')
-        im=cv2.resize(im,None,fx=min(1,900/max(im.shape[:2])),fy=min(1,900/max(im.shape[:2])),interpolation=cv2.INTER_AREA); s,l,o=skin_sure([im]); p=look.params2(dict(skin=None if s is None else s.tolist(),lum=l.tolist(),own=o and s is not None,maybe=not o,people=s is not None,spread=spread([im])),1.05,P.look['skin_luma'],P.look['skin_hue'],P.look['skin_chroma'],P.look['skin_even'],bool(P.look['lighten_faces'])); C.append((im,f'as filmed: {k} {u:g}s',False))
-        for j,n in enumerate(N): p['f']=look.LOOKS[n]; g=look.apply(im,p); C.append((g,f'{j+1} {n}',True)); bad+=lightened([(f'{k} in look {j+1}',im,g)])[1]
-    H=max(int(w*min(1.,c[0].shape[0]/c[0].shape[1])) for c in C); print('\n'.join(tile(C,len(N)+1,w,H+3,P.p('log','styles_%02d.jpg'))))
-    for l,(d,f) in bad: print(f'look at   {l}: face lighter than filmed, {f:.2f} to {f+d:.2f}')
-    print('Show this sheet to the user. '+', '.join(f'{j+1} is {n}' for j,n in enumerate(N))+'. After they choose: hl.py styles --pick NUMBER. Fine changes: hl.py styles --set warmth=.3 fade=.5 shadows=.2 color=-.1')
+        k, _, u = s.partition('@')
+        k = P.name(k)
+        J.append((k, ts(u) if u else 0.0))
+    if not J:  # the clearest face in three different clips, then a view without people
+        W = []
+        V = []
+        for k, m in P.media.items():
+            L = lg(P, k) if m['kind'] == 'video' and not m.get('bad') else None
+            for w in (L or {}).get('windows', []):
+                if w['seen'] > 0.6:
+                    W.append((min(w['face'], 0.45) * w['seen'] - min(w['shake'], 90) / 400, k, w['t'] + 1))
+                elif not w['seen']:
+                    V.append((min(w['sharp'], 400) / 400 - min(w['shake'], 90) / 90, k, w['t'] + 1))
+        for Q, n in ((sorted(W, reverse=True), 2), (sorted(V, reverse=True), 1), (sorted(W + V, reverse=True), 3)):
+            for _, k, u in Q:
+                if n and len(J) < 3 and k not in [x[0] for x in J]:
+                    J.append((k, u))
+                    n -= 1
+    if not J:
+        die('no clip to show yet. Run hl.py log first, or name moments: hl.py styles CLIP@3')
+    C = []
+    w = 480
+    bad = []
+    for i, (k, u) in enumerate(J):
+        m = P.src(k)
+        r = dict(id=str(i), source=k, m=m, tin=u, n=1, sp=1.0, z=1.0, tags='')
+        if m['kind'] == 'video' and 'full' not in m:
+            q = probe(P.path(m))
+            m['full'] = q.get('full') if isinstance(q, dict) else None
+        im = grab(P, r, 0)
+        if im is None:
+            die(f'cannot read {k} at {u:g}s')
+        im = cv2.resize(
+            im,
+            None,
+            fx=min(1, 900 / max(im.shape[:2])),
+            fy=min(1, 900 / max(im.shape[:2])),
+            interpolation=cv2.INTER_AREA,
+        )
+        s, l, o = skin_sure([im])
+        p = look.params2(
+            dict(
+                skin=None if s is None else s.tolist(),
+                lum=l.tolist(),
+                own=o and s is not None,
+                maybe=not o,
+                people=s is not None,
+                spread=spread([im]),
+            ),
+            1.05,
+            P.look['skin_luma'],
+            P.look['skin_hue'],
+            P.look['skin_chroma'],
+            P.look['skin_even'],
+            bool(P.look['lighten_faces']),
+        )
+        C.append((im, f'as filmed: {k} {u:g}s', False))
+        for j, n in enumerate(N):
+            p['f'] = look.LOOKS[n]
+            g = look.apply(im, p)
+            C.append((g, f'{j+1} {n}', True))
+            bad += lightened([(f'{k} in look {j+1}', im, g)])[1]
+    H = max(int(w * min(1.0, c[0].shape[0] / c[0].shape[1])) for c in C)
+    print('\n'.join(tile(C, len(N) + 1, w, H + 3, P.p('log', 'styles_%02d.jpg'))))
+    for l, (d, f) in bad:
+        print(f'look at   {l}: face lighter than filmed, {f:.2f} to {f+d:.2f}')
+    print(
+        'Show this sheet to the user. '
+        + ', '.join(f'{j+1} is {n}' for j, n in enumerate(N))
+        + '. After they choose: hl.py styles --pick NUMBER. Fine changes: hl.py styles --set warmth=.3 fade=.5 shadows=.2 color=-.1'
+    )
+
+
 def cmd_preview(a):
-    P=Proj(a.project); R=timeline(P); g=grades(P,R); us=(.03,.22,.41,.6,.79,.97); only=set(a.only.split(',')) if a.only else None; R=[r for r in R if not only or r['id'] in only]
-    U=[(r,u) for r in R for u in us]
-    I=grabs(P,U,a)
-    C=[]
-    for (r,u),im in zip(U,I):
-        v=None if im is None else view(P,r,im,u,320)
-        if v is not None and g[r['id']]: v=look.apply(v,g[r['id']])
-        C.append((v,f"{r['id']} {mmss(r['t0'])} {r['source']}" if u==us[0] else '',True))
-    os.makedirs(P.p('review')+'/',exist_ok=True); H=int(213*P.H/P.W) if P.W>=P.H else int(150*P.H/P.W); half=12*6; N=[]
-    for i in range(0,len(C),half*2):        # two columns of 12 shots
-        L,Q=C[i:i+half],C[i+half:i+half*2]; Q+=[(None,'',0)]*(len(L)-len(Q))
-        for j in range(0,len(L),6): N+=L[j:j+6]+Q[j:j+6]
-    fs=tile(N,12,213 if P.W>=P.H else 150,H+3,P.p('review','preview_%02d.jpg'),144); print('\n'.join(fs)); print('Read across: start to end of each shot. Look for closed eyes, open mouths, cut faces, people blocking the lens, wrong colour.')
+    P = Proj(a.project)
+    R = timeline(P)
+    g = grades(P, R)
+    us = (0.03, 0.22, 0.41, 0.6, 0.79, 0.97)
+    only = set(a.only.split(',')) if a.only else None
+    R = [r for r in R if not only or r['id'] in only]
+    U = [(r, u) for r in R for u in us]
+    I = grabs(P, U, a)
+    C = []
+    for (r, u), im in zip(U, I):
+        v = None if im is None else view(P, r, im, u, 320)
+        if v is not None and g[r['id']]:
+            v = look.apply(v, g[r['id']])
+        C.append((v, f"{r['id']} {mmss(r['t0'])} {r['source']}" if u == us[0] else '', True))
+    os.makedirs(P.p('review') + '/', exist_ok=True)
+    H = int(213 * P.H / P.W) if P.W >= P.H else int(150 * P.H / P.W)
+    half = 12 * 6
+    N = []
+    for i in range(0, len(C), half * 2):  # two columns of 12 shots
+        L, Q = C[i : i + half], C[i + half : i + half * 2]
+        Q += [(None, '', 0)] * (len(L) - len(Q))
+        for j in range(0, len(L), 6):
+            N += L[j : j + 6] + Q[j : j + 6]
+    fs = tile(N, 12, 213 if P.W >= P.H else 150, H + 3, P.p('review', 'preview_%02d.jpg'), 144)
+    print('\n'.join(fs))
+    print(
+        'Read across: start to end of each shot. Look for closed eyes, open mouths, cut faces, people blocking the lens, wrong colour.'
+    )
+
+
 # ---------- render ----------
 def shot(j):
-    P,r,p,title,draft=j; W,H=(P.W,P.H) if not draft else (P.W//2//2*2,P.H//2//2*2); m=r['m']; n=r['n']+r['tail']; cv2.setNumThreads(1); lk=P.look; fps=P.brief['fps']; A=P.W/P.H
-    sig=json.dumps([r['source'],m['size'],r['tin'],r['sp'],n,p,r['z'],r.get('cx'),r.get('cy'),r.get('fit'),W,H,lk['grain'],lk['glow'],fps,title and [open(title,'rb').read().hex()[:4000],P.brief['title_card']],'k4' if m.get('full') else 'k3' if m.get('hdr') else 'k2']); out=os.path.join(P.cache,('d_' if draft else 's_')+hashlib.md5((sig+open(look.__file__).read()).encode()).hexdigest()[:14]+'.mp4')
-    if os.path.exists(out): return r['id'],out,0
-    t0=time.time(); lut=out[:-4]+'.cube'; look.cube(p,lut); st=m['kind']=='still'; post=f"format=gbrp10le,lut3d=file='{lut}':interp=tetrahedral,split[a][b];[b]scale={W//4}:{H//4},format=gbrp10le,lutrgb=r='max(0,val-620)*2':g='max(0,val-640)*1.9':b='max(0,val-660)*1.7',gblur=sigma={W/175:.1f},scale={W}:{H}:flags=bilinear,format=gbrp10le[g];[a][g]blend=all_mode=screen:all_opacity={lk['glow']},format=yuv420p"
-    if r['z']>1.12: post+=',unsharp=5:5:0.35:5:5:0'
-    if lk['grain']: post+=f",noise=c0s={lk['grain']}:c0f=t+u"
+    P, r, p, title, draft = j
+    W, H = (P.W, P.H) if not draft else (P.W // 2 // 2 * 2, P.H // 2 // 2 * 2)
+    m = r['m']
+    n = r['n'] + r['tail']
+    cv2.setNumThreads(1)
+    lk = P.look
+    fps = P.brief['fps']
+    A = P.W / P.H
+    sig = json.dumps(
+        [
+            r['source'],
+            m['size'],
+            r['tin'],
+            r['sp'],
+            n,
+            p,
+            r['z'],
+            r.get('cx'),
+            r.get('cy'),
+            r.get('fit'),
+            W,
+            H,
+            lk['grain'],
+            lk['glow'],
+            fps,
+            title and [open(title, 'rb').read().hex()[:4000], P.brief['title_card']],
+            'k4' if m.get('full') else 'k3' if m.get('hdr') else 'k2',
+        ]
+    )
+    out = os.path.join(
+        P.cache,
+        ('d_' if draft else 's_') + hashlib.md5((sig + open(look.__file__).read()).encode()).hexdigest()[:14] + '.mp4',
+    )
+    if os.path.exists(out):
+        return r['id'], out, 0
+    t0 = time.time()
+    lut = out[:-4] + '.cube'
+    look.cube(p, lut)
+    st = m['kind'] == 'still'
+    post = f"format=gbrp10le,lut3d=file='{lut}':interp=tetrahedral,split[a][b];[b]scale={W//4}:{H//4},format=gbrp10le,lutrgb=r='max(0,val-620)*2':g='max(0,val-640)*1.9':b='max(0,val-660)*1.7',gblur=sigma={W/175:.1f},scale={W}:{H}:flags=bilinear,format=gbrp10le[g];[a][g]blend=all_mode=screen:all_opacity={lk['glow']},format=yuv420p"
+    if r['z'] > 1.12:
+        post += ',unsharp=5:5:0.35:5:5:0'
+    if lk['grain']:
+        post += f",noise=c0s={lk['grain']}:c0f=t+u"
     if st:
-        inp=['-f','rawvideo','-pix_fmt','bgr24','-s',f'{W}x{H}','-r',fps,'-i','-']; vf='[0:v]'+post
+        inp = ['-f', 'rawvideo', '-pix_fmt', 'bgr24', '-s', f'{W}x{H}', '-r', fps, '-i', '-']
+        vf = '[0:v]' + post
     else:
-        s,o=seek(P,m,r['tin']); inp=['-threads','2']+s; hv=[f for f in pre_vf(m) if f!='yadif=1']; c=[f'trim=start={o:.4f}']+pre_vf(m,hdr=False)+[f"setpts=(PTS-STARTPTS)/{r['sp']}",f'fps={fps}:round=near',f'tpad=stop_mode=clone:stop_duration=1']
-        dn=['hqdn3d=2.2:1.8:3:3'] if p['exp']>1.7 else []
-        if not hv: c+=dn
-        elif r.get('fit')=='blur': c+=[f'scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos']+hv+dn
-        after=''.join(x+',' for x in hv+dn) if hv else ''
-        if r.get('fit')=='blur': vf='[0:v]'+','.join(c)+f",split[x][y];[x]scale={W//8}:{H//8}:force_original_aspect_ratio=increase,crop={W//8}:{H//8},gblur=sigma=6,scale={W}:{H},eq=brightness=-0.12[bg];[y]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,"+post
+        s, o = seek(P, m, r['tin'])
+        inp = ['-threads', '2'] + s
+        hv = [f for f in pre_vf(m) if f != 'yadif=1']
+        c = (
+            [f'trim=start={o:.4f}']
+            + pre_vf(m, hdr=False)
+            + [f"setpts=(PTS-STARTPTS)/{r['sp']}", f'fps={fps}:round=near', f'tpad=stop_mode=clone:stop_duration=1']
+        )
+        dn = ['hqdn3d=2.2:1.8:3:3'] if p['exp'] > 1.7 else []
+        if not hv:
+            c += dn
+        elif r.get('fit') == 'blur':
+            c += [f'scale={W}:{H}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos'] + hv + dn
+        after = ''.join(x + ',' for x in hv + dn) if hv else ''
+        if r.get('fit') == 'blur':
+            vf = (
+                '[0:v]'
+                + ','.join(c)
+                + f",split[x][y];[x]scale={W//8}:{H//8}:force_original_aspect_ratio=increase,crop={W//8}:{H//8},gblur=sigma=6,scale={W}:{H},eq=brightness=-0.12[bg];[y]scale={W}:{H}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,"
+                + post
+            )
         else:
-            x,y,bw,bh=window(r,m['w'],m['h'],A); e=lambda v:max(2,int(v)//2*2); vf='[0:v]'+','.join(c)+f",crop={e(bw)}:{e(bh)}:{int(x)//2*2}:{int(y)//2*2},scale={W}:{H}:flags=lanczos,setsar=1,{after}"+post
-    d=n/float(P.fps)
-    if title: q=min(P.brief['title_card']['seconds'],d-.5); inp+=['-loop','1','-framerate',fps,'-t',f'{d+1:.2f}','-i',title]; vf+=f"[v0];[1:v]scale={W}:{H},format=rgba,fade=t=in:st={d-q:.2f}:d=1.2:alpha=1[t];[v0][t]overlay=0:0,fade=t=out:st={d-1.3:.2f}:d=1.3[v]"
-    else: vf+='[v]'
-    cmd=['ffmpeg','-v','error','-y']+inp+['-filter_complex',vf,'-map','[v]','-frames:v',str(n),'-c:v','libx264','-preset','veryfast' if draft else 'fast','-crf','24' if draft else '17','-pix_fmt','yuv420p','-color_range','tv','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-video_track_timescale','120000','-f','mp4',out+'.part']
+            x, y, bw, bh = window(r, m['w'], m['h'], A)
+            e = lambda v: max(2, int(v) // 2 * 2)
+            vf = (
+                '[0:v]'
+                + ','.join(c)
+                + f",crop={e(bw)}:{e(bh)}:{int(x)//2*2}:{int(y)//2*2},scale={W}:{H}:flags=lanczos,setsar=1,{after}"
+                + post
+            )
+    d = n / float(P.fps)
+    if title:
+        q = min(P.brief['title_card']['seconds'], d - 0.5)
+        inp += ['-loop', '1', '-framerate', fps, '-t', f'{d+1:.2f}', '-i', title]
+        vf += f"[v0];[1:v]scale={W}:{H},format=rgba,fade=t=in:st={d-q:.2f}:d=1.2:alpha=1[t];[v0][t]overlay=0:0,fade=t=out:st={d-1.3:.2f}:d=1.3[v]"
+    else:
+        vf += '[v]'
+    cmd = (
+        ['ffmpeg', '-v', 'error', '-y']
+        + inp
+        + [
+            '-filter_complex',
+            vf,
+            '-map',
+            '[v]',
+            '-frames:v',
+            str(n),
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast' if draft else 'fast',
+            '-crf',
+            '24' if draft else '17',
+            '-pix_fmt',
+            'yuv420p',
+            '-color_range',
+            'tv',
+            '-colorspace',
+            'bt709',
+            '-color_primaries',
+            'bt709',
+            '-color_trc',
+            'bt709',
+            '-video_track_timescale',
+            '120000',
+            '-f',
+            'mp4',
+            out + '.part',
+        ]
+    )
     if st:
-        im=still(P,m)
-        if r.get('fit')=='blur': im=blurfit(im,int(W*1.25),int(H*1.25)); r=dict(r,cx='',cy='',z=1.)
-        h,w=im.shape[:2]; k=min(1,W*1.25/(min(w,h*A)/r['z'])); im=cv2.resize(im,None,fx=k,fy=k,interpolation=cv2.INTER_AREA) if k<1 else im; h,w=im.shape[:2]; q=subprocess.Popen(cmd,stdin=subprocess.PIPE)
+        im = still(P, m)
+        if r.get('fit') == 'blur':
+            im = blurfit(im, int(W * 1.25), int(H * 1.25))
+            r = dict(r, cx='', cy='', z=1.0)
+        h, w = im.shape[:2]
+        k = min(1, W * 1.25 / (min(w, h * A) / r['z']))
+        im = cv2.resize(im, None, fx=k, fy=k, interpolation=cv2.INTER_AREA) if k < 1 else im
+        h, w = im.shape[:2]
+        q = subprocess.Popen(cmd, stdin=subprocess.PIPE)
         for i in range(n):
-            u=i/max(1,n-1); x,y,bw,bh=window(r,w,h,A,u,r['z']*(1+.05*u)); z=W/bw; q.stdin.write(cv2.warpAffine(im,np.float32([[z,0,-z*x],[0,z,-z*y]]),(W,H),flags=cv2.INTER_CUBIC,borderMode=cv2.BORDER_REPLICATE).tobytes())
-        q.stdin.close(); ok=q.wait()==0; err=b''
-    else: q=run(cmd); ok=q.returncode==0; err=q.stderr
+            u = i / max(1, n - 1)
+            x, y, bw, bh = window(r, w, h, A, u, r['z'] * (1 + 0.05 * u))
+            z = W / bw
+            q.stdin.write(
+                cv2.warpAffine(
+                    im,
+                    np.float32([[z, 0, -z * x], [0, z, -z * y]]),
+                    (W, H),
+                    flags=cv2.INTER_CUBIC,
+                    borderMode=cv2.BORDER_REPLICATE,
+                ).tobytes()
+            )
+        q.stdin.close()
+        ok = q.wait() == 0
+        err = b''
+    else:
+        q = run(cmd)
+        ok = q.returncode == 0
+        err = q.stderr
     os.path.exists(lut) and os.remove(lut)
-    if not ok: raise RuntimeError(f"shot {r['id']} {r['source']}: {err.decode()[-400:]}")
-    os.replace(out+'.part',out); return r['id'],out,time.time()-t0
+    if not ok:
+        raise RuntimeError(f"shot {r['id']} {r['source']}: {err.decode()[-400:]}")
+    os.replace(out + '.part', out)
+    return r['id'], out, time.time() - t0
+
+
 def titlecard(P):
-    T=P.brief['title_card']; L=[x for x in T.get('lines',[]) if x]
-    if not L: return None
-    from PIL import Image,ImageDraw,ImageFont,ImageFilter
-    F=[T.get('font')]+['/System/Library/Fonts/Supplemental/Georgia Italic.ttf','/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf','C:/Windows/Fonts/georgiai.ttf']; f=next((x for x in F if x and os.path.exists(x)),None)
-    im=Image.new('RGBA',(P.W,P.H)); d=ImageDraw.Draw(im); big=max(range(len(L)),key=lambda i:-abs(i-1)) if len(L)>1 else 0; S=[int(P.H*(.075 if i==big else .036 if i<big else .03)) for i in range(len(L))]; ft=[ImageFont.truetype(f,s) if f else ImageFont.load_default(s) for s in S]; hgt=T.get('height') or (.5 if P.W>=P.H else .82); y=P.H*hgt-sum(S)*.75; side=T.get('side','left'); z=float(np.clip(float(T.get('size') or 1),.4,4)); S=[max(8,int(s*z)) for s in S]; ft=[ImageFont.truetype(f,s) if f else ImageFont.load_default(s) for s in S]
-    wide=max(d.textlength(t,font=q) for t,q in zip(L,ft)); hgt=T.get('height') or (.5 if P.W>=P.H else .82)
-    if wide>P.W*.85: k=P.W*.85/wide; S=[max(8,int(s*k)) for s in S]; ft=[ImageFont.truetype(f,s) if f else ImageFont.load_default(s) for s in S]; print(f'The title is too wide at size {z:g}. It was made to fit, at size {z*k:.1f}.')
-    y=min(max(P.H*hgt-sum(S)*.75,P.H*.05),P.H*.95-sum(S)*1.5)
-    for t,s,q in zip(L,S,ft):
-        w=d.textlength(t,font=q); x={'left':P.W*.075,'right':P.W*.925-w,'center':(P.W-w)/2}[side]; d.text((x,y),t,font=q,fill=(255,250,242,255)); y+=s*1.5
-    sh=Image.new('RGBA',im.size,(0,0,0,0)); sh.putalpha(im.getchannel('A').filter(ImageFilter.GaussianBlur(P.H/120)).point(lambda v:int(v*.7))); o=os.path.join(P.cache,'title.png'); Image.alpha_composite(sh,im).save(o); return o
+    T = P.brief['title_card']
+    L = [x for x in T.get('lines', []) if x]
+    if not L:
+        return None
+    from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+    F = [T.get('font')] + [
+        '/System/Library/Fonts/Supplemental/Georgia Italic.ttf',
+        '/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf',
+        '/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf',
+        'C:/Windows/Fonts/georgiai.ttf',
+    ]
+    f = next((x for x in F if x and os.path.exists(x)), None)
+    im = Image.new('RGBA', (P.W, P.H))
+    d = ImageDraw.Draw(im)
+    big = max(range(len(L)), key=lambda i: -abs(i - 1)) if len(L) > 1 else 0
+    S = [int(P.H * (0.075 if i == big else 0.036 if i < big else 0.03)) for i in range(len(L))]
+    ft = [ImageFont.truetype(f, s) if f else ImageFont.load_default(s) for s in S]
+    hgt = T.get('height') or (0.5 if P.W >= P.H else 0.82)
+    y = P.H * hgt - sum(S) * 0.75
+    side = T.get('side', 'left')
+    z = float(np.clip(float(T.get('size') or 1), 0.4, 4))
+    S = [max(8, int(s * z)) for s in S]
+    ft = [ImageFont.truetype(f, s) if f else ImageFont.load_default(s) for s in S]
+    wide = max(d.textlength(t, font=q) for t, q in zip(L, ft))
+    hgt = T.get('height') or (0.5 if P.W >= P.H else 0.82)
+    if wide > P.W * 0.85:
+        k = P.W * 0.85 / wide
+        S = [max(8, int(s * k)) for s in S]
+        ft = [ImageFont.truetype(f, s) if f else ImageFont.load_default(s) for s in S]
+        print(f'The title is too wide at size {z:g}. It was made to fit, at size {z*k:.1f}.')
+    y = min(max(P.H * hgt - sum(S) * 0.75, P.H * 0.05), P.H * 0.95 - sum(S) * 1.5)
+    for t, s, q in zip(L, S, ft):
+        w = d.textlength(t, font=q)
+        x = {'left': P.W * 0.075, 'right': P.W * 0.925 - w, 'center': (P.W - w) / 2}[side]
+        d.text((x, y), t, font=q, fill=(255, 250, 242, 255))
+        y += s * 1.5
+    sh = Image.new('RGBA', im.size, (0, 0, 0, 0))
+    sh.putalpha(im.getchannel('A').filter(ImageFilter.GaussianBlur(P.H / 120)).point(lambda v: int(v * 0.7)))
+    o = os.path.join(P.cache, 'title.png')
+    Image.alpha_composite(sh, im).save(o)
+    return o
+
+
 def cmd_render(a):
-    P=Proj(a.project)
-    if not cmd_check(a): die('fix the timeline first.')
-    R=timeline(P); g=grades(P,R); miss=[r['id'] for r in R if not g[r['id']]]
-    if miss: die('no grade yet for shots '+', '.join(miss)+'. Run "hl.py grade".')
-    if not a.draft and not a.out: die('give the film a new name, for example --out v1. Versions are never overwritten.')
-    if not a.draft and not P.song_ok(): die('the user has not approved this song. Play it to them first. After a clear yes, run hl.py song --approve. A draft is allowed: hl.py render --draft')
-    if not a.draft and P.v2 and not P.brief.get('look_picked'): die('the user has not picked a film look. Run hl.py styles, show them the sheet, then hl.py styles --pick NUMBER. A draft is allowed: hl.py render --draft')
-    out=P.p('renders',('draft.mp4' if a.draft else a.out if a.out.endswith('.mp4') else a.out+'.mp4'))
-    if os.path.exists(out) and not a.draft: die(out+' exists. Use a new version name.')
-    ti=titlecard(P); B=develop(P,[r['m'] for r in R]); B and die('cannot read '+str(B)); t0=time.time(); J=[(P,r,g[r['id']],ti if r is R[-1] else None,a.draft) for r in R]; res={k:(f,s) for k,f,s in pool(shot,J,a.budget,a.jobs)}; print(f'{len(res)} of {len(R)} shots ready, {sum(1 for f,s in res.values() if s)} rendered now, {time.time()-t0:.0f}s')
-    if len(res)<len(R): print('Run the same command again to continue.'); return
-    if time.time()-t0>a.budget*.6: print('All shots are ready. Run the same command again to continue with the sound and the joining.'); return
-    F=float(P.fps); L=[]
-    for i,r in enumerate(R):                    # dissolve: the tail of the shot before fades out over this one
-        f=res[r['id']][0]
+    P = Proj(a.project)
+    if not cmd_check(a):
+        die('fix the timeline first.')
+    R = timeline(P)
+    g = grades(P, R)
+    miss = [r['id'] for r in R if not g[r['id']]]
+    if miss:
+        die('no grade yet for shots ' + ', '.join(miss) + '. Run "hl.py grade".')
+    if not a.draft and not a.out:
+        die('give the film a new name, for example --out v1. Versions are never overwritten.')
+    if not a.draft and not P.song_ok():
+        die(
+            'the user has not approved this song. Play it to them first. After a clear yes, run hl.py song --approve. A draft is allowed: hl.py render --draft'
+        )
+    if not a.draft and P.v2 and not P.brief.get('look_picked'):
+        die(
+            'the user has not picked a film look. Run hl.py styles, show them the sheet, then hl.py styles --pick NUMBER. A draft is allowed: hl.py render --draft'
+        )
+    out = P.p('renders', ('draft.mp4' if a.draft else a.out if a.out.endswith('.mp4') else a.out + '.mp4'))
+    if os.path.exists(out) and not a.draft:
+        die(out + ' exists. Use a new version name.')
+    ti = titlecard(P)
+    B = develop(P, [r['m'] for r in R])
+    B and die('cannot read ' + str(B))
+    t0 = time.time()
+    J = [(P, r, g[r['id']], ti if r is R[-1] else None, a.draft) for r in R]
+    res = {k: (f, s) for k, f, s in pool(shot, J, a.budget, a.jobs)}
+    print(
+        f'{len(res)} of {len(R)} shots ready, {sum(1 for f,s in res.values() if s)} rendered now, {time.time()-t0:.0f}s'
+    )
+    if len(res) < len(R):
+        print('Run the same command again to continue.')
+        return
+    if time.time() - t0 > a.budget * 0.6:
+        print('All shots are ready. Run the same command again to continue with the sound and the joining.')
+        return
+    F = float(P.fps)
+    L = []
+    for i, r in enumerate(R):  # dissolve: the tail of the shot before fades out over this one
+        f = res[r['id']][0]
         if r['xf'] or r['tail']:
-            pv=res[R[i-1]['id']][0] if r['xf'] else ''; o=f[:-4]+'_'+hashlib.md5(f"{pv}{r['xf']}{r['n']}{R[i-1]['n']}".encode()).hexdigest()[:8]+'.mp4'
+            pv = res[R[i - 1]['id']][0] if r['xf'] else ''
+            o = f[:-4] + '_' + hashlib.md5(f"{pv}{r['xf']}{r['n']}{R[i-1]['n']}".encode()).hexdigest()[:8] + '.mp4'
             if not os.path.exists(o):
-                c=['ffmpeg','-v','error','-y','-i',f]; fc='[0:v]null[v]'
-                if r['xf']: c+=['-i',pv]; fc=f"[1:v]trim=start_frame={R[i-1]['n']},setpts=PTS-STARTPTS,format=yuva420p,fade=t=out:st=0:d={r['xf']/F:.4f}:alpha=1[p];[0:v][p]overlay=eof_action=pass,format=yuv420p[v]"
-                q=run(c+['-filter_complex',fc,'-map','[v]','-frames:v',str(r['n']),'-c:v','libx264','-preset','fast','-crf','15','-pix_fmt','yuv420p','-color_range','tv','-colorspace','bt709','-color_primaries','bt709','-color_trc','bt709','-video_track_timescale','120000','-f','mp4',o+'.part'])
-                if q.returncode: die(q.stderr.decode()[-300:])
-                os.replace(o+'.part',o)
-            f=o
+                c = ['ffmpeg', '-v', 'error', '-y', '-i', f]
+                fc = '[0:v]null[v]'
+                if r['xf']:
+                    c += ['-i', pv]
+                    fc = f"[1:v]trim=start_frame={R[i-1]['n']},setpts=PTS-STARTPTS,format=yuva420p,fade=t=out:st=0:d={r['xf']/F:.4f}:alpha=1[p];[0:v][p]overlay=eof_action=pass,format=yuv420p[v]"
+                q = run(
+                    c
+                    + [
+                        '-filter_complex',
+                        fc,
+                        '-map',
+                        '[v]',
+                        '-frames:v',
+                        str(r['n']),
+                        '-c:v',
+                        'libx264',
+                        '-preset',
+                        'fast',
+                        '-crf',
+                        '15',
+                        '-pix_fmt',
+                        'yuv420p',
+                        '-color_range',
+                        'tv',
+                        '-colorspace',
+                        'bt709',
+                        '-color_primaries',
+                        'bt709',
+                        '-color_trc',
+                        'bt709',
+                        '-video_track_timescale',
+                        '120000',
+                        '-f',
+                        'mp4',
+                        o + '.part',
+                    ]
+                )
+                if q.returncode:
+                    die(q.stderr.decode()[-300:])
+                os.replace(o + '.part', o)
+            f = o
         L.append(f"file '{f}'\nduration {r['n']/F:.8f}\n")
-    li=os.path.join(P.cache,'list.txt'); open(li,'w').write(''.join(L)); tot=sum(r['n'] for r in R)/F; song=P.song(); inp=['-f','concat','-safe','0','-i',li]
-    if song and not os.path.exists(song): die('song not found: '+song)
-    au=os.path.join(P.cache,'mix.wav'); M=sound.report(P,R,os.path.basename(out)[:-4],True); q=subprocess.run(['ffmpeg','-v','error','-y','-f','f32le','-ar','48000','-ac','2','-i','-','-af','alimiter=limit=0.94:level=0','-c:a','pcm_s24le',au],input=M.tobytes(),stderr=subprocess.PIPE); q.returncode and die(q.stderr.decode()[-300:]); del M
-    q=run(['ffmpeg','-v','error','-y']+inp+['-i',au,'-map','0:v','-map','1:a','-t',f'{tot:.3f}','-c:v','copy','-video_track_timescale','120000','-c:a','aac','-b:a','320k','-movflags','+faststart','-f','mp4',out+'.part']); os.remove(au)
-    if q.returncode: die(q.stderr.decode()[-600:])
-    os.replace(out+'.part',out)
-    if not a.draft: d=P.p('versions',os.path.basename(out)[:-4])+'/'; os.makedirs(d,exist_ok=True); [shutil.copy(P.p(*f),d+f[-1]) for f in(('timeline.csv',),('brief.json',),('grade','measured.json'),('grade','overrides.json')) if os.path.exists(P.p(*f))]
-    print('Done:',out,mmss(tot))
-def cmd_sound(a): P=Proj(a.project); sound.report(P,timeline(P))
-def film_arg(P,f):
-    for q in(f,P.p('renders',f),P.p('renders',f+'.mp4')):
-        if os.path.exists(q): return q
-    die('film not found: '+f)
-SEG=600             # frames. Whole-film steps work in pieces of about 20 seconds, each saved
+    li = os.path.join(P.cache, 'list.txt')
+    open(li, 'w').write(''.join(L))
+    tot = sum(r['n'] for r in R) / F
+    song = P.song()
+    inp = ['-f', 'concat', '-safe', '0', '-i', li]
+    if song and not os.path.exists(song):
+        die('song not found: ' + song)
+    au = os.path.join(P.cache, 'mix.wav')
+    M = sound.report(P, R, os.path.basename(out)[:-4], True)
+    q = subprocess.run(
+        [
+            'ffmpeg',
+            '-v',
+            'error',
+            '-y',
+            '-f',
+            'f32le',
+            '-ar',
+            '48000',
+            '-ac',
+            '2',
+            '-i',
+            '-',
+            '-af',
+            'alimiter=limit=0.94:level=0',
+            '-c:a',
+            'pcm_s24le',
+            au,
+        ],
+        input=M.tobytes(),
+        stderr=subprocess.PIPE,
+    )
+    q.returncode and die(q.stderr.decode()[-300:])
+    del M
+    q = run(
+        ['ffmpeg', '-v', 'error', '-y']
+        + inp
+        + [
+            '-i',
+            au,
+            '-map',
+            '0:v',
+            '-map',
+            '1:a',
+            '-t',
+            f'{tot:.3f}',
+            '-c:v',
+            'copy',
+            '-video_track_timescale',
+            '120000',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '320k',
+            '-movflags',
+            '+faststart',
+            '-f',
+            'mp4',
+            out + '.part',
+        ]
+    )
+    os.remove(au)
+    if q.returncode:
+        die(q.stderr.decode()[-600:])
+    os.replace(out + '.part', out)
+    if not a.draft:
+        d = P.p('versions', os.path.basename(out)[:-4]) + '/'
+        os.makedirs(d, exist_ok=True)
+        [
+            shutil.copy(P.p(*f), d + f[-1])
+            for f in (('timeline.csv',), ('brief.json',), ('grade', 'measured.json'), ('grade', 'overrides.json'))
+            if os.path.exists(P.p(*f))
+        ]
+    print('Done:', out, mmss(tot))
+
+
+def cmd_sound(a):
+    P = Proj(a.project)
+    sound.report(P, timeline(P))
+
+
+def film_arg(P, f):
+    for q in (f, P.p('renders', f), P.p('renders', f + '.mp4')):
+        if os.path.exists(q):
+            return q
+    die('film not found: ' + f)
+
+
+SEG = 600  # frames. Whole-film steps work in pieces of about 20 seconds, each saved
+
+
 def film_info(f):
-    s=json.loads(run(['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=nb_frames,avg_frame_rate,width,height','-of','json',f]).stdout)['streams'][0]; n=int(s['nb_frames']); return n,Fraction(s['avg_frame_rate']),s['width'],s['height'],[(j,j*SEG,min(SEG,n-j*SEG)) for j in range(-(-n//SEG))]
-def film_sig(f,*x): st=os.stat(f); return hashlib.md5(repr((3,os.path.abspath(f),st.st_size,st.st_mtime,x)).encode()).hexdigest()[:12]
-def cut(f,s,F): return (['-ss',f'{float((s-.5)/F):.5f}'] if s else [])+['-i',f]
+    s = json.loads(
+        run(
+            [
+                'ffprobe',
+                '-v',
+                'error',
+                '-select_streams',
+                'v:0',
+                '-show_entries',
+                'stream=nb_frames,avg_frame_rate,width,height',
+                '-of',
+                'json',
+                f,
+            ]
+        ).stdout
+    )['streams'][0]
+    n = int(s['nb_frames'])
+    return (
+        n,
+        Fraction(s['avg_frame_rate']),
+        s['width'],
+        s['height'],
+        [(j, j * SEG, min(SEG, n - j * SEG)) for j in range(-(-n // SEG))],
+    )
+
+
+def film_sig(f, *x):
+    st = os.stat(f)
+    return hashlib.md5(repr((3, os.path.abspath(f), st.st_size, st.st_mtime, x)).encode()).hexdigest()[:12]
+
+
+def cut(f, s, F):
+    return (['-ss', f'{float((s-.5)/F):.5f}'] if s else []) + ['-i', f]
+
+
 def look_part(q):
-    f,F,w,h,s,n,o=q; lead=1 if s else 0; p=subprocess.Popen(['ffmpeg','-v','quiet','-threads','2']+cut(f,s-lead,F)+['-an','-vf',f'setpts=PTS-STARTPTS,scale={w}:{h}:flags=area','-frames:v',str(n+lead),'-f','rawvideo','-pix_fmt','bgr24','-'],stdout=subprocess.PIPE,bufsize=w*h*6); prev=None; held=black=got=0; T=[]
-    for i in range(s-lead,s+n):
-        b=p.stdout.read(w*h*3)
-        if len(b)<w*h*3: break
-        x=np.frombuffer(b,np.uint8).reshape(h,w,3); g=cv2.resize(x,(96,54),interpolation=cv2.INTER_AREA).astype(np.int16)
-        if prev is not None: held+=bool(np.abs(g-prev).mean()<.02)
-        prev=g
-        if i<s: continue
-        black+=bool(g.mean()<6); got+=1; sec=int(np.floor(i/float(F)+1e-6))       # rounding up here once left a single picture on every 29.97 fps sheet
-        if i==int(np.ceil(sec*float(F)-1e-6)): cv2.imwrite(f'{o}_{sec:05d}.jpg',x,[1,92]); T.append(sec)
-    p.stdout.close(); p.wait(); jsave(dict(held=held,black=black,got=got,T=T),o+'.json'); return o
-def finished_faces(P,R,f,F,a):        # the same faces, as filmed and in the finished film
+    f, F, w, h, s, n, o = q
+    lead = 1 if s else 0
+    p = subprocess.Popen(
+        ['ffmpeg', '-v', 'quiet', '-threads', '2']
+        + cut(f, s - lead, F)
+        + [
+            '-an',
+            '-vf',
+            f'setpts=PTS-STARTPTS,scale={w}:{h}:flags=area',
+            '-frames:v',
+            str(n + lead),
+            '-f',
+            'rawvideo',
+            '-pix_fmt',
+            'bgr24',
+            '-',
+        ],
+        stdout=subprocess.PIPE,
+        bufsize=w * h * 6,
+    )
+    prev = None
+    held = black = got = 0
+    T = []
+    for i in range(s - lead, s + n):
+        b = p.stdout.read(w * h * 3)
+        if len(b) < w * h * 3:
+            break
+        x = np.frombuffer(b, np.uint8).reshape(h, w, 3)
+        g = cv2.resize(x, (96, 54), interpolation=cv2.INTER_AREA).astype(np.int16)
+        if prev is not None:
+            held += bool(np.abs(g - prev).mean() < 0.02)
+        prev = g
+        if i < s:
+            continue
+        black += bool(g.mean() < 6)
+        got += 1
+        sec = int(np.floor(i / float(F) + 1e-6))  # rounding up here once left a single picture on every 29.97 fps sheet
+        if i == int(np.ceil(sec * float(F) - 1e-6)):
+            cv2.imwrite(f'{o}_{sec:05d}.jpg', x, [1, 92])
+            T.append(sec)
+    p.stdout.close()
+    p.wait()
+    jsave(dict(held=held, black=black, got=got, T=T), o + '.json')
+    return o
+
+
+def finished_faces(P, R, f, F, a):  # the same faces, as filmed and in the finished film
     def one(r):
-        n=int(r['n']*.5); im=grab(P,r,n/max(1,r['n']-1)); q=run(['ffmpeg','-v','quiet']+cut(f,r['f0']+n,F)+['-frames:v','1','-vf','scale=960:-2','-f','image2pipe','-c:v','bmp','-']).stdout; b=cv2.imdecode(np.frombuffer(q,np.uint8),1) if q else None
-        return r['id'],None if im is None else view(P,r,im,n/max(1,r['n']-1),960),b
-    with ThreadPoolExecutor(max(1,a.jobs//2)) as ex: Q=list(ex.map(one,[r for r in R if r.get('fit')!='blur']))
-    g=grades(P,R); n,X=lightened(Q); X=[x for x in X if not (g[x[0]] or {}).get('lighten')]; print(f"Faces in the finished film: {n} compared, lighter than filmed: {len(X) or 'none'}")
-    for i,(d,q) in X: print(f"   look at  {i} {mmss(R[int(i)-1]['t0'])} {R[int(i)-1]['source']}: {q:.2f} to {q+d:.2f}")
+        n = int(r['n'] * 0.5)
+        im = grab(P, r, n / max(1, r['n'] - 1))
+        q = run(
+            ['ffmpeg', '-v', 'quiet']
+            + cut(f, r['f0'] + n, F)
+            + ['-frames:v', '1', '-vf', 'scale=960:-2', '-f', 'image2pipe', '-c:v', 'bmp', '-']
+        ).stdout
+        b = cv2.imdecode(np.frombuffer(q, np.uint8), 1) if q else None
+        return r['id'], None if im is None else view(P, r, im, n / max(1, r['n'] - 1), 960), b
+
+    with ThreadPoolExecutor(max(1, a.jobs // 2)) as ex:
+        Q = list(ex.map(one, [r for r in R if r.get('fit') != 'blur']))
+    g = grades(P, R)
+    n, X = lightened(Q)
+    X = [x for x in X if not (g[x[0]] or {}).get('lighten')]
+    print(f"Faces in the finished film: {n} compared, lighter than filmed: {len(X) or 'none'}")
+    for i, (d, q) in X:
+        print(f"   look at  {i} {mmss(R[int(i)-1]['t0'])} {R[int(i)-1]['source']}: {q:.2f} to {q+d:.2f}")
+
+
 def cmd_goldfish(a):
-    P=Proj(a.project); t0=time.time(); f=film_arg(P,a.film); v=P.p('versions',os.path.splitext(os.path.basename(f))[0],'timeline.csv'); R=timeline(P,v if os.path.exists(v) else None); n,F,W,H,S=film_info(f); h=int(300*H/W)//2*2; g=film_sig(f,'look'); o=lambda j:os.path.join(P.cache,f'g_{g}_{j:03d}')
-    pool(look_part,[(f,F,300,h,s,c,o(j)) for j,s,c in S if not os.path.exists(o(j)+'.json')],a.budget,max(1,a.jobs//2),True); left=sum(not os.path.exists(o(j)+'.json') for j,_,_ in S)
-    if left: print(f'{len(S)-left} of {len(S)} parts reviewed. Run the same command again to continue.'); return
-    Q=[jload(o(j)+'.json') for j,_,_ in S]; i=sum(q['got'] for q in Q); held=sum(q['held'] for q in Q); black=sum(q['black'] for q in Q); C=[(cv2.imread(f'{o(j)}_{s:05d}.jpg'),mmss(s)[:-2],s%8==0) for (j,_,_),q in zip(S,Q) for s in q['T']]
-    b=os.path.splitext(os.path.basename(f))[0]; os.makedirs(P.p('review')+'/',exist_ok=True); fs=tile(C,8,300,int(300*P.H/P.W)+6,P.p('review',b+'_goldfish_%02d.jpg'),64 if P.W>=P.H else 24); T=i/float(F); need=int(np.floor((i-1)/float(F)+1e-6))+1; e=run(['ffmpeg','-hide_banner','-i',f,'-vn','-af','ebur128=peak=true','-f','null','-']).stderr.decode()[-900:]; v=re.findall(r'(I|Peak):\s+(-?[\d.]+)',e)
-    ex=sum(r['n'] for r in R); print('\n'.join(fs)); print(f"{mmss(T)}, {i} frames (timeline asks for {ex}{'' if ex==i else ', MISMATCH'}), repeated frames {held}, black frames {black} (the final fade is normal), sound "+', '.join(f'{k} {x}' for k,x in v[-2:]))
-    print(f"Pictures on the sheets: {len(C)} of {need}"+('' if len(C)==need else '. MISMATCH, do not trust these sheets'))
-    finished_faces(P,R,f,F,a)
+    P = Proj(a.project)
+    t0 = time.time()
+    f = film_arg(P, a.film)
+    v = P.p('versions', os.path.splitext(os.path.basename(f))[0], 'timeline.csv')
+    R = timeline(P, v if os.path.exists(v) else None)
+    n, F, W, H, S = film_info(f)
+    h = int(300 * H / W) // 2 * 2
+    g = film_sig(f, 'look')
+    o = lambda j: os.path.join(P.cache, f'g_{g}_{j:03d}')
+    pool(
+        look_part,
+        [(f, F, 300, h, s, c, o(j)) for j, s, c in S if not os.path.exists(o(j) + '.json')],
+        a.budget,
+        max(1, a.jobs // 2),
+        True,
+    )
+    left = sum(not os.path.exists(o(j) + '.json') for j, _, _ in S)
+    if left:
+        print(f'{len(S)-left} of {len(S)} parts reviewed. Run the same command again to continue.')
+        return
+    Q = [jload(o(j) + '.json') for j, _, _ in S]
+    i = sum(q['got'] for q in Q)
+    held = sum(q['held'] for q in Q)
+    black = sum(q['black'] for q in Q)
+    C = [(cv2.imread(f'{o(j)}_{s:05d}.jpg'), mmss(s)[:-2], s % 8 == 0) for (j, _, _), q in zip(S, Q) for s in q['T']]
+    b = os.path.splitext(os.path.basename(f))[0]
+    os.makedirs(P.p('review') + '/', exist_ok=True)
+    fs = tile(C, 8, 300, int(300 * P.H / P.W) + 6, P.p('review', b + '_goldfish_%02d.jpg'), 64 if P.W >= P.H else 24)
+    T = i / float(F)
+    need = int(np.floor((i - 1) / float(F) + 1e-6)) + 1
+    e = run(['ffmpeg', '-hide_banner', '-i', f, '-vn', '-af', 'ebur128=peak=true', '-f', 'null', '-']).stderr.decode()[
+        -900:
+    ]
+    v = re.findall(r'(I|Peak):\s+(-?[\d.]+)', e)
+    ex = sum(r['n'] for r in R)
+    print('\n'.join(fs))
+    print(
+        f"{mmss(T)}, {i} frames (timeline asks for {ex}{'' if ex==i else ', MISMATCH'}), repeated frames {held}, black frames {black} (the final fade is normal), sound "
+        + ', '.join(f'{k} {x}' for k, x in v[-2:])
+    )
+    print(
+        f"Pictures on the sheets: {len(C)} of {need}"
+        + ('' if len(C) == need else '. MISMATCH, do not trust these sheets')
+    )
+    finished_faces(P, R, f, F, a)
     print('\nOne row is 8 seconds. For each: hold, soft or drop?')
-    for w in range(0,int(T)+1,8): print(f'  {mmss(w)[:-2]:>5}',' / '.join(r['what'][:34] or r['source'] for r in R if r['t0']<w+8 and r['t0']+r['d']>w))
+    for w in range(0, int(T) + 1, 8):
+        print(
+            f'  {mmss(w)[:-2]:>5}',
+            ' / '.join(r['what'][:34] or r['source'] for r in R if r['t0'] < w + 8 and r['t0'] + r['d'] > w),
+        )
+
+
 def cmd_export(a):
-    P=Proj(a.project); t0=time.time(); f=film_arg(P,a.film); n,F,W,H,S=film_info(f); d=n/float(F); ab=96 if a.mb<40 else 160; vb=int(a.mb*8e3*.945/d-ab); o=P.p('renders',f'{os.path.splitext(os.path.basename(f))[0]}_{a.height}p_{a.mb:g}mb.mp4')
-    if os.path.exists(o): die(o+' exists.')
-    if vb<350: print(f'Warning: only {vb} kbps for the picture. It will look rough. Use a bigger limit or a smaller height.')
-    vb=max(80,min(vb,8000)); g=film_sig(f,a.mb,a.height); q_=lambda j:os.path.join(P.cache,f'x_{g}_{j:03d}.mp4'); s_=f'setpts=PTS-STARTPTS,scale=-2:{a.height}:flags=lanczos,hqdn3d=1.5:1.2:3:3,format=yuv420p'
-    for j,s,c in S:
-        x=q_(j)
-        if os.path.exists(x): continue
-        if time.time()-t0>a.budget: print(f'{j} of {len(S)} parts ready. Run the same command again to continue.'); return
-        enc=['-an','-vf',s_,'-frames:v',str(c),'-c:v','libx264','-preset','medium','-b:v',f'{vb}k','-maxrate',f'{int(vb*2.6)}k','-bufsize',f'{vb*5}k','-profile:v','high','-g','120','-passlogfile',x]
-        for k in(['-pass','1','-f','null','-'],['-pass','2','-video_track_timescale','120000','-f','mp4',x+'.part']):
-            r=run(['ffmpeg','-v','error','-y']+cut(f,s,F)+enc+k)
-            if r.returncode: die(r.stderr.decode()[-300:])
-        os.replace(x+'.part',x)
-    li=os.path.join(P.cache,'export.txt'); open(li,'w').write(''.join(f"file '{q_(j)}'\nduration {c/float(F):.8f}\n" for j,_,c in S)); r=run(['ffmpeg','-v','error','-y','-f','concat','-safe','0','-i',li,'-i',f,'-map','0:v','-map','1:a','-c:v','copy','-c:a','aac','-b:a',f'{ab}k','-t',f'{d:.3f}','-movflags','+faststart','-f','mp4',o+'.part'])
-    if r.returncode: die(r.stderr.decode()[-300:])
-    os.replace(o+'.part',o); z=os.path.getsize(o)/1e6; print(f'{o}: {z:.1f} MB at {vb} kbps'+('' if z<=a.mb else f'. OVER the {a.mb:g} MB limit, export again with a smaller --mb'))
-def cmd_status(a):          # where a project stands, for coming back later
-    P=Proj(a.project); n=sum(m['kind']!='song' for m in P.media.values()); ok=sum(m['kind']!='song' and not m.get('bad') and bool(lg(P,k)) for k,m in P.media.items()); b=P.brief; gone=[m['file'] for m in P.media.values() if not os.path.exists(P.path(m))]
-    vs=sorted((f for f in os.listdir(P.p('renders','')) if f.endswith('.mp4')),key=lambda f:os.path.getmtime(P.p('renders',f))) if os.path.isdir(os.path.join(P.d,'renders')) else []; t=os.path.exists(os.path.join(P.d,'timeline.csv')); who=any(p.get('who') for p in b['people'])
-    print(f"{P.d}\nStory: {b['story_in_one_line'] or '(not written)'}\nFiles: {n}, thumbnails ready for {ok}\nSong: {os.path.basename(P.song()) or '(none)'}{'' if P.song_ok() else ', NOT APPROVED by the user yet'}. Mood: {b.get('song_mood') or '(not asked)'}\nFilm look: {(P.flook['name'] or 'set by hand' if b.get('look_picked') else 'NOT PICKED by the user yet') if P.v2 else 'colour from before v2.4'}. More footage coming: {b.get('more_footage') or '(not asked)'}\nPeople: "+(', '.join(f"{p['tag']} = {p.get('who') or '?'} ({p.get('want','')})" for p in b['people']))+f"\nTimeline: {'yes' if t else 'not yet'}\nFilms, oldest first: {', '.join(vs) or 'none'}")
-    if gone: print(f'MISSING: {len(gone)} source files, for example {gone[0]}. Is the drive or folder connected?')
-    bad=[m['file'] for m in P.media.values() if m.get('bad')]; bad and print('Unreadable:',', '.join(bad))
-    for q in('README.md','lessons.md'):
-        if os.path.exists(os.path.join(P.d,q)): print('Read next:',q)
-    print('Next:','find the missing files' if gone else 'hl.py log' if ok<n-len(bad) else ('hl.py styles, ' if P.v2 else '')+'ask who is who, fill brief.json' if not who else 'write timeline.csv' if not t else 'hl.py check, crop, grade, preview, sound, then show the user' if not vs else 'hl.py goldfish '+vs[-1])
+    P = Proj(a.project)
+    t0 = time.time()
+    f = film_arg(P, a.film)
+    n, F, W, H, S = film_info(f)
+    d = n / float(F)
+    ab = 96 if a.mb < 40 else 160
+    vb = int(a.mb * 8e3 * 0.945 / d - ab)
+    o = P.p('renders', f'{os.path.splitext(os.path.basename(f))[0]}_{a.height}p_{a.mb:g}mb.mp4')
+    if os.path.exists(o):
+        die(o + ' exists.')
+    if vb < 350:
+        print(f'Warning: only {vb} kbps for the picture. It will look rough. Use a bigger limit or a smaller height.')
+    vb = max(80, min(vb, 8000))
+    g = film_sig(f, a.mb, a.height)
+    q_ = lambda j: os.path.join(P.cache, f'x_{g}_{j:03d}.mp4')
+    s_ = f'setpts=PTS-STARTPTS,scale=-2:{a.height}:flags=lanczos,hqdn3d=1.5:1.2:3:3,format=yuv420p'
+    for j, s, c in S:
+        x = q_(j)
+        if os.path.exists(x):
+            continue
+        if time.time() - t0 > a.budget:
+            print(f'{j} of {len(S)} parts ready. Run the same command again to continue.')
+            return
+        enc = [
+            '-an',
+            '-vf',
+            s_,
+            '-frames:v',
+            str(c),
+            '-c:v',
+            'libx264',
+            '-preset',
+            'medium',
+            '-b:v',
+            f'{vb}k',
+            '-maxrate',
+            f'{int(vb*2.6)}k',
+            '-bufsize',
+            f'{vb*5}k',
+            '-profile:v',
+            'high',
+            '-g',
+            '120',
+            '-passlogfile',
+            x,
+        ]
+        for k in (
+            ['-pass', '1', '-f', 'null', '-'],
+            ['-pass', '2', '-video_track_timescale', '120000', '-f', 'mp4', x + '.part'],
+        ):
+            r = run(['ffmpeg', '-v', 'error', '-y'] + cut(f, s, F) + enc + k)
+            if r.returncode:
+                die(r.stderr.decode()[-300:])
+        os.replace(x + '.part', x)
+    li = os.path.join(P.cache, 'export.txt')
+    open(li, 'w').write(''.join(f"file '{q_(j)}'\nduration {c/float(F):.8f}\n" for j, _, c in S))
+    r = run(
+        [
+            'ffmpeg',
+            '-v',
+            'error',
+            '-y',
+            '-f',
+            'concat',
+            '-safe',
+            '0',
+            '-i',
+            li,
+            '-i',
+            f,
+            '-map',
+            '0:v',
+            '-map',
+            '1:a',
+            '-c:v',
+            'copy',
+            '-c:a',
+            'aac',
+            '-b:a',
+            f'{ab}k',
+            '-t',
+            f'{d:.3f}',
+            '-movflags',
+            '+faststart',
+            '-f',
+            'mp4',
+            o + '.part',
+        ]
+    )
+    if r.returncode:
+        die(r.stderr.decode()[-300:])
+    os.replace(o + '.part', o)
+    z = os.path.getsize(o) / 1e6
+    print(
+        f'{o}: {z:.1f} MB at {vb} kbps'
+        + ('' if z <= a.mb else f'. OVER the {a.mb:g} MB limit, export again with a smaller --mb')
+    )
+
+
+def cmd_status(a):  # where a project stands, for coming back later
+    P = Proj(a.project)
+    n = sum(m['kind'] != 'song' for m in P.media.values())
+    ok = sum(m['kind'] != 'song' and not m.get('bad') and bool(lg(P, k)) for k, m in P.media.items())
+    b = P.brief
+    gone = [m['file'] for m in P.media.values() if not os.path.exists(P.path(m))]
+    vs = (
+        sorted(
+            (f for f in os.listdir(P.p('renders', '')) if f.endswith('.mp4')),
+            key=lambda f: os.path.getmtime(P.p('renders', f)),
+        )
+        if os.path.isdir(os.path.join(P.d, 'renders'))
+        else []
+    )
+    t = os.path.exists(os.path.join(P.d, 'timeline.csv'))
+    who = any(p.get('who') for p in b['people'])
+    print(
+        f"{P.d}\nStory: {b['story_in_one_line'] or '(not written)'}\nFiles: {n}, thumbnails ready for {ok}\nSong: {os.path.basename(P.song()) or '(none)'}{'' if P.song_ok() else ', NOT APPROVED by the user yet'}. Mood: {b.get('song_mood') or '(not asked)'}\nFilm look: {(P.flook['name'] or 'set by hand' if b.get('look_picked') else 'NOT PICKED by the user yet') if P.v2 else 'colour from before v2.4'}. More footage coming: {b.get('more_footage') or '(not asked)'}\nPeople: "
+        + (', '.join(f"{p['tag']} = {p.get('who') or '?'} ({p.get('want','')})" for p in b['people']))
+        + f"\nTimeline: {'yes' if t else 'not yet'}\nFilms, oldest first: {', '.join(vs) or 'none'}"
+    )
+    if gone:
+        print(f'MISSING: {len(gone)} source files, for example {gone[0]}. Is the drive or folder connected?')
+    bad = [m['file'] for m in P.media.values() if m.get('bad')]
+    bad and print('Unreadable:', ', '.join(bad))
+    for q in ('README.md', 'lessons.md'):
+        if os.path.exists(os.path.join(P.d, q)):
+            print('Read next:', q)
+    print(
+        'Next:',
+        (
+            'find the missing files'
+            if gone
+            else (
+                'hl.py log'
+                if ok < n - len(bad)
+                else (
+                    ('hl.py styles, ' if P.v2 else '') + 'ask who is who, fill brief.json'
+                    if not who
+                    else (
+                        'write timeline.csv'
+                        if not t
+                        else (
+                            'hl.py check, crop, grade, preview, sound, then show the user'
+                            if not vs
+                            else 'hl.py goldfish ' + vs[-1]
+                        )
+                    )
+                )
+            )
+        ),
+    )
+
+
 def main():
-    A=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter); S=A.add_subparsers(dest='c',required=True); n=os.cpu_count() or 4
-    def add(k,h=''):
-        q=S.add_parser(k,help=h); q.add_argument('--project',default=None if k=='new' else '.'); q.add_argument('--budget',type=float,default=1e9); q.add_argument('--jobs',type=int,default=n); return q
-    q=add('new'); q.add_argument('drop',nargs='+'); q.add_argument('--skip',nargs='*',default=[]); q.add_argument('--include',nargs='*',default=[]); q.add_argument('--tz'); add('status'); add('log'); add('look').add_argument('spans',nargs='+'); q=add('styles'); q.add_argument('spans',nargs='*'); q.add_argument('--pick'); q.add_argument('--set',nargs='+'); q=add('song'); q.add_argument('file',nargs='?'); q.add_argument('--approve',action='store_true'); add('sound'); q.add_argument('--order'); add('check'); add('crop').add_argument('--redo',action='store_true',help='also replaces crops you set by hand')
-    q=add('grade'); q.add_argument('--redo',action='store_true'); q.add_argument('--set',nargs='+'); add('preview').add_argument('--only'); q=add('render'); q.add_argument('--draft',action='store_true'); q.add_argument('--out'); add('goldfish').add_argument('film'); q=add('export'); q.add_argument('film'); q.add_argument('--mb',type=float,default=24); q.add_argument('--height',type=int,default=720)
-    a=A.parse_args()
-    for t in('ffmpeg','ffprobe'):
-        if not shutil.which(t): die(t+' is missing. On a Mac: brew install ffmpeg')
-    globals()['cmd_'+a.c](a)
-if __name__=='__main__': main()
+    A = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    S = A.add_subparsers(dest='c', required=True)
+    n = os.cpu_count() or 4
+
+    def add(k, h=''):
+        q = S.add_parser(k, help=h)
+        q.add_argument('--project', default=None if k == 'new' else '.')
+        q.add_argument('--budget', type=float, default=1e9)
+        q.add_argument('--jobs', type=int, default=n)
+        return q
+
+    q = add('new')
+    q.add_argument('drop', nargs='+')
+    q.add_argument('--skip', nargs='*', default=[])
+    q.add_argument('--include', nargs='*', default=[])
+    q.add_argument('--tz')
+    add('status')
+    add('log')
+    add('look').add_argument('spans', nargs='+')
+    q = add('styles')
+    q.add_argument('spans', nargs='*')
+    q.add_argument('--pick')
+    q.add_argument('--set', nargs='+')
+    q = add('song')
+    q.add_argument('file', nargs='?')
+    q.add_argument('--approve', action='store_true')
+    add('sound')
+    q.add_argument('--order')
+    add('check')
+    add('crop').add_argument('--redo', action='store_true', help='also replaces crops you set by hand')
+    q = add('grade')
+    q.add_argument('--redo', action='store_true')
+    q.add_argument('--set', nargs='+')
+    add('preview').add_argument('--only')
+    q = add('render')
+    q.add_argument('--draft', action='store_true')
+    q.add_argument('--out')
+    add('goldfish').add_argument('film')
+    q = add('export')
+    q.add_argument('film')
+    q.add_argument('--mb', type=float, default=24)
+    q.add_argument('--height', type=int, default=720)
+    a = A.parse_args()
+    for t in ('ffmpeg', 'ffprobe'):
+        if not shutil.which(t):
+            die(t + ' is missing. On a Mac: brew install ffmpeg')
+    globals()['cmd_' + a.c](a)
+
+
+if __name__ == '__main__':
+    main()

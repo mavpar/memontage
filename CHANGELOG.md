@@ -1,7 +1,16 @@
 # Changelog
 
+## 2.5.1, 30 December 2026
+First public release. Films come out the same as with 2.5.
+
+- The code is laid out so that people can read it. Nothing it does has changed.
+- Clear messages when a Python package or ffmpeg is missing.
+- The guide covers Claude Code on your own computer.
+- `python3 tests/test_memontage.py --keep` saves the sample film, so you can see one without your own footage.
+- The README says more exactly what is sent to Claude.
+
 ## 2.5, 30 December 2026
-First public release, under the new name Memontage. Made from the private kit, versions 1 to 2.4.
+New name: Memontage. Versions 1 to 2.5 were private.
 
 - iPhone photos are read with `pi-heif`, which has no GPL encoder inside. `pillow-heif` still works.
 - License files travel with both model files.
