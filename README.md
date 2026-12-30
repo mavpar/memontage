@@ -104,7 +104,7 @@ This makes a 15 second film from test patterns, runs 15 checks on the way, and t
 everything works on your computer. It is not pretty, and there are no real people in it.
 
 ```
-git clone https://github.com/mavparadeza/memontage.git
+git clone https://github.com/mavpar/memontage.git
 cd memontage
 python3 -m venv .venv
 source .venv/bin/activate
@@ -146,7 +146,7 @@ The project folder holds frames and names too. Do not upload `_highlight/` anywh
 
 ## License
 
-Memontage is under the [Apache License 2.0](LICENSE). Copyright 2026 mavparadeza. You may use, change and share it, also
+Memontage is under the [Apache License 2.0](LICENSE). Copyright 2026 mavpar. You may use, change and share it, also
 in paid work, if you keep the license and notices. It comes with no warranty.
 
 Two small detection models made by others are included, both under the MIT License. See

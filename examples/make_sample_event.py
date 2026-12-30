@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Memontage. Copyright 2026 mavparadeza. SPDX-License-Identifier: Apache-2.0
+# Memontage. Copyright 2026 mavpar. SPDX-License-Identifier: Apache-2.0
 """Makes a small made-up event to try Memontage with: four clips, one photo and a tune. No real people, places or music.
 Usage: python3 examples/make_sample_event.py [FOLDER]"""
 

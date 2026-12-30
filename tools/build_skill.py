@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Memontage. Copyright 2026 mavparadeza. SPDX-License-Identifier: Apache-2.0
+# Memontage. Copyright 2026 mavpar. SPDX-License-Identifier: Apache-2.0
 """Packs the memontage folder into dist/memontage.skill, a ZIP file that Claude can add."""
 
 import os, zipfile

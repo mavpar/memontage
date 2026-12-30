@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Memontage. Copyright 2026 mavparadeza. SPDX-License-Identifier: Apache-2.0
+# Memontage. Copyright 2026 mavpar. SPDX-License-Identifier: Apache-2.0
 """Memontage turns your event clips into a highlight film. Originals are only ever read.
 
   hl.py new  DROP [DROP2 ...] [--project DIR]    start a project from dropped files or folders

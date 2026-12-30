@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Memontage. Copyright 2026 mavparadeza. SPDX-License-Identifier: Apache-2.0
+# Memontage. Copyright 2026 mavpar. SPDX-License-Identifier: Apache-2.0
 """Runs Memontage from drop to export on made-up clips, then checks the colour and sound rules. Takes a few minutes.
 Usage: python3 tests/test_memontage.py [--keep]     --keep saves the sample film it makes in the current folder"""
 

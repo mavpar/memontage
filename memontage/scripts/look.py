@@ -1,4 +1,4 @@
-# Memontage. Copyright 2026 mavparadeza. SPDX-License-Identifier: Apache-2.0
+# Memontage. Copyright 2026 mavpar. SPDX-License-Identifier: Apache-2.0
 """Per-shot balance plus one shared film look, baked to 3D LUTs. Works in linear light and OkLCh.
 The look is an original: creamy highlights, lifted blacks, calm orange, clean pinks."""
 

@@ -1,4 +1,4 @@
-# Memontage. Copyright 2026 mavparadeza. SPDX-License-Identifier: Apache-2.0
+# Memontage. Copyright 2026 mavpar. SPDX-License-Identifier: Apache-2.0
 """The film's sound: smooth clip sound under and across the cuts, music underneath, and three checks. Originals are only read.
 Every clip sound starts before its cut and fades slowly after it, so nothing stops at a cut. hl.py fills in H."""
 
