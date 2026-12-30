@@ -1,6 +1,6 @@
 ---
 name: memontage
-description: Memontage turns your event clips into a highlight film. It logs a dropped folder of raw clips and photos, plans the story and timeline, crops, color grades, mixes sound, renders, reviews and exports. Use whenever the user shares event videos (birthday, wedding, debut, baptism, reunion, company event, trip) and wants a highlight, SDE, recap, teaser, reel or same-day edit, or says "Memontage", "make a film from these clips", "new event", "goldfish the film", "re-cut", or wants to change or continue a film whose folder has a `_highlight` project. Not for making a video without footage.
+description: Memontage turns your event clips into a highlight film. It logs a dropped folder of raw clips and photos, plans the story and timeline, crops, color grades, mixes sound, renders, reviews and exports. Use whenever the user shares event videos (birthday, wedding, debut, baptism, reunion, company event, trip) and wants a highlight, SDE, recap, teaser, reel or same-day edit, or says "Memontage", "make a film from these clips", "new event", "goldfish the film", "re-cut", or wants to change or continue a film whose folder has a `_memontage` project, or an older `_highlight` one. Not for making a video without footage.
 ---
 
 # Memontage
@@ -33,21 +33,23 @@ Work where the footage is, because clips are large. Bring only sheets, frames an
 **A folder of clips plus any request for a film is enough to start.** Set up, then do Drop and Watch below before asking anything. If no folder is connected or attached, ask for that one thing.
 
 **Clips on the user's computer** (tools named `device_...`). The scripts are in this skill, not on that computer, so carry them over first.
-1. Copy this skill's `scripts/` files to `/mnt/user-data/outputs/hl_scripts/`. Send every file in it with `device_commit_files` to `CLIPS_FOLDER/_highlight/_kit/`. The kit never reads that folder as footage. If older scripts are there from an earlier thread, `hl.py` says its version near the top. Replace them only if the user agrees: from v2.3 the clip sound is mixed in a new way, so a film made with v2.2 or earlier will sound different when it is rendered again. A project made before v2.4 keeps its old colour until `hl.py grade --redo`. To replace a file that is already there, bring it over with `device_stage_files` first and send the new one with the `mtimeMs` it returns.
+1. Copy this skill's `scripts/` files to `/mnt/user-data/outputs/hl_scripts/`. Send every file in it with `device_commit_files` to `CLIPS_FOLDER/_memontage/tools/`, where `CLIPS_FOLDER` is the root of the folder that holds the videos. Memontage never reads `_memontage` as footage. If older scripts are there from an earlier thread, `hl.py` says its version near the top. Replace them only if the user agrees: from v2.3 the clip sound is mixed in a new way, so a film made with v2.2 or earlier will sound different when it is rendered again. A project made before v2.4 keeps its old colour until `hl.py grade --redo`. To replace a file that is already there, bring it over with `device_stage_files` first and send the new one with the `mtimeMs` it returns.
 2. In that shell, `pip install --break-system-packages numpy opencv-python pillow rawpy pi-heif onnxruntime`. ffmpeg is also needed.
 3. The shell forgets folders and settings between calls, so write every command as one full line:
-   `cd "$HOME/mnt/FOLDER_NAME" && python3 _highlight/_kit/hl.py log --budget 80`
+   `cd "$HOME/mnt/FOLDER_NAME" && python3 _memontage/tools/hl.py log --budget 80`
 4. One call may last 180 seconds at most, and only if you ask for it, so set the call's timeout to 180 seconds. Nothing keeps running after a call ends. Add `--budget 80` to `log`, `crop`, `grade`, `preview`, `render`, `goldfish` and `export`, and repeat the same line until it stops asking. Finished parts are saved.
 5. To look at a sheet, bring it over with `device_stage_files` and open the picture. To hand over a film, bring the exported copy the same way and send it.
 6. If the computer stops answering, try once more, then ask the user to wake it and open the Claude app. After that, run `status` and carry on.
 
-**Clips attached to the chat, or a shell that already sees both the clips and this skill, such as Claude Code:** nothing has to be copied. Go to the clips folder and run `scripts/hl.py` from this skill's folder. Without the 180 second limit, leave out `--budget`. If the packages are missing on the user's own computer, ask before you install them, and use a virtual environment (`python3 -m venv`) rather than `--break-system-packages`.
+**Clips attached to the chat, or a shell that already sees both the clips and this skill, such as Claude Code:** go to the root of the clips folder and run `scripts/hl.py new .` from this skill's folder. It installs the tools in `_memontage/tools/`. Run every later command from there: `python3 _memontage/tools/hl.py status`. Without the 180 second limit, leave out `--budget`. If the packages are missing on the user's own computer, ask before you install them, and put them in the project too (`python3 -m venv _memontage/tools/venv`) rather than use `--break-system-packages`.
 
-A new thread starts with an empty cache, so run `log` again before anything else. The plan, the brief and the finished films are safe in `_highlight/`. Tell the user at the start that a full film takes many short steps, and that the computer must stay awake with the Claude app open.
+A new thread starts with an empty cache, so run `log` again before anything else. The plan, the brief and the finished films are safe in `_memontage/`. Tell the user at the start that a full film takes many short steps, and that the computer must stay awake with the Claude app open.
 
-Originals are read only. Each project lives in `_highlight/` beside the clips; if that folder cannot be written, use `--project`. Versions get new names, never overwrites. Check free disk space first with `df -h`, in the clips folder and in the home folder: allow about 1.5 GB for a 3 minute film with a few versions.
+Originals are read only. Each project lives in `_memontage/`, in the root of the folder that holds the videos. If the clips are in subfolders, run `new` from the top folder, never from a subfolder. If that folder cannot be written, use `--project`. Versions get new names, never overwrites. Check free disk space first with `df -h`, in the clips folder and in the home folder: allow about 1.5 GB for a 3 minute film with a few versions.
 
-**If `_highlight/` already exists,** run `hl.py status` first. It says what is done and what comes next. Read its `README.md` and `lessons.md` before touching anything.
+**If `_memontage/` already exists,** run `hl.py status` first. It says what is done and what comes next. Read its `README.md` and `lessons.md` before touching anything.
+
+**If there is an older `_highlight/` instead,** it is a project made before v2.6. It still works. Keep using it: put the scripts in `_highlight/_kit/`, and read `_highlight` wherever this guide says `_memontage`. Do not start a second project beside it, and do not rename it unless the user asks.
 
 ## Workflow
 
@@ -114,9 +116,9 @@ Show the preview sheets, now cropped and graded, and ask for a yes to the song i
 ### 10. Deliver
 Keep the full version in `renders/` and send a copy the user can play: `hl.py export v2 --mb 24 --height 720` suits chat apps, after checking the app's current size limit. Give the length, what the film is about, seconds per person, honest limits with timecodes, and what to check by ear and eye. Always include the stretches with possible speech.
 
-Log the version in `_highlight/README.md`: date, what changed, why.
+Log the version in `_memontage/README.md`: date, what changed, why.
 
 ## Changes after delivery
 Restate each note as an edit with timecodes, apply it to `timeline.csv`, and run steps 5 to 9 on a new version name. Stop 2 is not needed for small notes. A note about one shot is often true for others, so look for the same problem everywhere. If a note goes against the brief, update the brief.
 
-After approval, write what the notes taught in `_highlight/lessons.md`. The installed copy of this skill cannot be edited in place, so offer an updated skill with the lessons that would help any event added to `references/rules.md`.
+After approval, write what the notes taught in `_memontage/lessons.md`. The installed copy of this skill cannot be edited in place, so offer an updated skill with the lessons that would help any event added to `references/rules.md`.

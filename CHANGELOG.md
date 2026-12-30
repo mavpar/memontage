@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6, 30 December 2026
+- The project folder is now called `_memontage`. It is made in the root of the folder that holds your videos.
+- The tools are installed in `_memontage/tools`. `hl.py new` does this by itself and never replaces tools that are already there.
+- Older projects in a `_highlight` folder still open and render the same. They stay where they are.
+
 ## 2.5.1, 30 December 2026
 First public release. Films come out the same as with 2.5.
 

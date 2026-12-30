@@ -98,9 +98,18 @@ Connect your folder and say:
 Claude stops to ask you things, then again before the first full render. After that, give notes in plain words, such as
 "more of the host" or "the cake shot is too long". Every version gets a new name, so nothing is lost.
 
+Memontage adds one folder to the root of your videos folder, and everything it makes stays in there:
+
+| Folder | What is in it |
+|---|---|
+| `_memontage/tools/` | The Memontage scripts, installed for this film |
+| `_memontage/renders/` | The finished films |
+| `_memontage/log/`, `review/`, `grade/` | Contact sheets, checks and colour |
+| `_memontage/timeline.csv`, `brief.json` | The plan and your choices |
+
 ## Try it without Claude and without your own footage
 
-This makes a 15 second film from test patterns, runs 15 checks on the way, and takes a few minutes. The film shows that
+This makes a 15 second film from test patterns, runs 18 checks on the way, and takes a few minutes. The film shows that
 everything works on your computer. It is not pretty, and there are no real people in it.
 
 ```
@@ -119,7 +128,7 @@ between the steps is Claude's job, following `memontage/SKILL.md`.
 ## Privacy
 
 **What stays on your computer,** when you connect a folder in the desktop app: your original clips, photos and song, the
-project folder `_highlight/`, and every full size film. The
+project folder `_memontage/`, and every full size film. The
 same holds for Claude Code when it runs on your computer. The Memontage scripts make no internet connections of their own.
 Face and speech detection run on your computer. They find that there is a face or a voice, not whose it is.
 
@@ -135,7 +144,7 @@ Face and speech detection run on your computer. They find that there is a face o
 What Claude sees is sent to Anthropic and handled under your own account's terms and privacy settings. If a frame must not
 leave your computer, take that clip out of the folder before you start.
 
-The project folder holds frames and names too. Do not upload `_highlight/` anywhere public.
+The project folder holds frames and names too. Do not upload `_memontage/` anywhere public.
 
 ## Before you share a film
 

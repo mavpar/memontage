@@ -1,4 +1,5 @@
 # Never commit footage, photos, music or projects
+_memontage/
 _highlight/
 sample_event/
 *.[mM][pP]4

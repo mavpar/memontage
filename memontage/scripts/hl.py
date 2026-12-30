@@ -18,11 +18,11 @@
   hl.py goldfish FILM                            fresh-eyes sheets, 8 seconds per row, plus technical checks
   hl.py export FILM --mb 24 --height 720         a copy that fits a size limit
 
-Run inside the event folder or its _highlight folder, or add --project DIR. Long commands take --budget SECONDS and
+Run inside the event folder or its _memontage folder, or add --project DIR. Long commands take --budget SECONDS and
 continue where they stopped when run again. Needs ffmpeg, numpy,
 opencv-python, pillow, rawpy, pi-heif, onnxruntime."""
 
-VERSION = '2.5.1'
+VERSION = '2.6'
 import argparse, csv, hashlib, json, multiprocessing, os, re, shutil, subprocess, sys, time, threading
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, wait, FIRST_COMPLETED
 from fractions import Fraction
@@ -31,7 +31,9 @@ os.environ.setdefault('OPENCV_LOG_LEVEL', 'ERROR')
 try:
     import numpy as np, cv2
 except ImportError as e:
-    sys.exit(f'STOP: the Python package for "{e.name}" is missing. Install all of them with: pip install numpy opencv-python pillow rawpy pi-heif onnxruntime')
+    sys.exit(
+        f'STOP: the Python package for "{e.name}" is missing. Install all of them with: pip install numpy opencv-python pillow rawpy pi-heif onnxruntime'
+    )
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -111,13 +113,16 @@ def run(c, **k):
     return subprocess.run(c, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **k)
 
 
+FOLDER, OLD = '_memontage', '_highlight'  # projects made before v2.6 are in _highlight, and they stay there
+
+
 class Proj:
     def __init__(s, d):
         d = os.path.abspath(d)
         s.d = next(
             (
                 x
-                for x in (d, os.path.join(d, '_highlight'), os.path.dirname(d))
+                for x in (d, os.path.join(d, FOLDER), os.path.join(d, OLD), os.path.dirname(d))
                 if os.path.exists(os.path.join(x, 'project.json'))
             ),
             d,
@@ -289,6 +294,24 @@ def zone(z):  # phone video stores UTC and photos store local time, so without t
         hasattr(time, 'tzset') and time.tzset()
 
 
+def install(d):
+    """Puts a copy of the tools inside the project, so a film can always be made again with the version that made it."""
+    t = os.path.join(d, '_kit' if os.path.basename(d) == OLD else 'tools')
+    if os.path.realpath(HERE) == os.path.realpath(t):
+        return
+    if os.path.exists(os.path.join(t, 'hl.py')):
+        there = re.search(r"^VERSION ?= ?'(.+?)'", open(os.path.join(t, 'hl.py'), encoding='utf-8').read(), re.M)
+        there = there[1] if there else 'unknown'
+        if there != VERSION:
+            print(f'NOTE: {t} holds version {there}, this is {VERSION}. Nothing was replaced.')
+        return
+    os.makedirs(t, exist_ok=True)
+    for f in sorted(os.listdir(HERE)):
+        if f.endswith(('.py', '.onnx', '.txt')):
+            shutil.copyfile(os.path.join(HERE, f), os.path.join(t, f))
+    print(f'Tools {VERSION} installed in {t}')
+
+
 def cmd_new(a):
     drops = [os.path.abspath(os.path.expanduser(x)) for x in a.drop]
     for x in drops:
@@ -298,11 +321,16 @@ def cmd_new(a):
     d = os.path.abspath(a.project or base)
     if (
         not os.path.exists(os.path.join(d, 'project.json'))
-        and os.path.basename(d) != '_highlight'
+        and os.path.basename(d) not in (FOLDER, OLD)
         and (not a.project or os.path.isdir(d) and os.listdir(d))
     ):
-        d = os.path.join(d, '_highlight')  # pointing at the event folder finds the project inside it
+        # pointing at the event folder finds the project inside it, also an older one
+        old = os.path.exists(os.path.join(d, OLD, 'project.json')) and not os.path.exists(
+            os.path.join(d, FOLDER, 'project.json')
+        )
+        d = os.path.join(d, OLD if old else FOLDER)
     os.makedirs(d, exist_ok=True)
+    install(d)
     had = (jload(os.path.join(d, 'project.json')) or {}).get('tz')
     zone(a.tz or had)
     cfg = jload(os.path.join(d, 'project.json')) or dict(

@@ -50,8 +50,8 @@ try:
     T = 'section,start,source,in,speed,zoom,cx,cy,fit,dissolve,sound_db,sound_lead,sound_tail,tags,what\nA,0,CLIP_01,1,1,1,,,,,-8,,,HERO,one\nA,3,CLIP_02,1,1,1,,,,,-8,,,,two\nA,6,PHOTO_01,,,1,,,,.5,,,,,photo\nA,8.5,CLIP_03,1,1,1.2,,,,,-8,,,HERO,three\nA,11.5,CLIP_04,1,1,1,,,,,,,,,four\n,24.5,END,,,,,,,,,,,,\n'.replace(
         '24.5', '15'
     )
-    open(os.path.join(E, '_highlight', 'timeline.csv'), 'w').write(T)
-    f = os.path.join(E, '_highlight', 'brief.json')
+    open(os.path.join(E, '_memontage', 'timeline.csv'), 'w').write(T)
+    f = os.path.join(E, '_memontage', 'brief.json')
     b = json.load(open(f))
     b['people'][0].update(who='made up', seconds=12)
     b['title_card'].update(lines=['', 'Sample event'], size=1.3)
@@ -63,7 +63,7 @@ try:
     r, o = hl('render', '--out', 'v1')
     ok('render refuses without a look', r != 0 and 'not picked a film look' in o, o)
     r, o = hl('styles')
-    ok('styles draws the sheet', r == 0 and os.path.exists(os.path.join(E, '_highlight', 'log', 'styles_01.jpg')), o)
+    ok('styles draws the sheet', r == 0 and os.path.exists(os.path.join(E, '_memontage', 'log', 'styles_01.jpg')), o)
     hl('styles', '--pick', '3')
     r, o = hl('render', '--out', 'v1')
     ok('render refuses without a yes to the song', r != 0 and 'not approved this song' in o, o)
@@ -79,7 +79,7 @@ try:
         'export stays under the size limit',
         r == 0
         and 'OVER' not in o
-        and os.path.getsize(os.path.join(E, '_highlight', 'renders', 'v1_480p_8mb.mp4')) < 8e6,
+        and os.path.getsize(os.path.join(E, '_memontage', 'renders', 'v1_480p_8mb.mp4')) < 8e6,
         o,
     )
     r, o = hl('render', '--out', 'v1')
@@ -109,7 +109,19 @@ try:
     ok('no skin tone comes out lighter, in any look or light', worst <= 0, worst)
     p = K.params2(dict(skin=None, lum=[20, 110, 235, 115], own=False))
     ok('no face, no skin grading', 'skin' not in p, p)
-    film = os.path.join(E, '_highlight', 'renders', 'v1.mp4')
+    film = os.path.join(E, '_memontage', 'renders', 'v1.mp4')
+    OLD, NEW = os.path.join(E, '_highlight'), os.path.join(E, '_memontage')
+    ok(
+        'the project is in _memontage, in the root of the videos folder',
+        os.path.exists(NEW) and not os.path.exists(OLD),
+    )
+    r, o = subprocess.getstatusoutput(f'cd "{E}" && "{sys.executable}" _memontage/tools/hl.py status')
+    ok('the tools are installed in _memontage/tools and run from there', r == 0 and 'v1.mp4' in o, o)
+    os.rename(NEW, OLD)  # projects made before v2.6 have the old folder name
+    r, o = hl('status')
+    r2, o2 = hl('new', '.')
+    ok('an older _highlight project opens, and no second one is made', r + r2 == 0 and not os.path.exists(NEW), o + o2)
+    os.rename(OLD, NEW)
     if '--keep' in sys.argv and os.path.exists(film):
         print('Sample film:', shutil.copy(film, 'memontage_sample_film.mp4'))
 finally:
