@@ -16,19 +16,20 @@ One row per shot, in film order. The last row has source `END`, and its start is
 | `sound_db` | Adds the clip's own sound. -14 is clear under a song, -20 is a hint |
 | `sound_lead` | Seconds this clip's sound starts before its cut. Blank uses the film's setting, 0.8 |
 | `sound_tail` | Seconds it keeps fading after its cut. Blank uses the film's setting, 2.4. With 0 it fades inside its own shot |
-| `tags` | People in the shot, separated by spaces. Add `callback` for a deliberate jump back in time |
+| `music_db` | Music under this shot. Blank is automatic: it dips under voices and play when the clip's sound is on. 0 keeps it up, 10 lowers it by 10 dB |
+| `tags` | People in the shot, separated by spaces. Add `callback` for a deliberate jump back in time, or a repeat that is meant |
 | `what` | What happens, in a few words |
 
 ```
-section,start,source,in,speed,zoom,cx,cy,fit,dissolve,sound_db,sound_lead,sound_tail,tags,what
-Opening,0,CLIP_12,3.3,.5,,,,,,,,,HERO,first look into the lens
-Opening,4,CLIP_07,4.2,.5,,,,,,,,,,hands fixing a collar
-Joy,7.2,CLIP_31,1,1,,,,,,-14,,1.5,HERO,big laugh
-Heart,10.4,PHOTO_12,,,1.95,.755,.415,,.5,,,,FRIEND,a friend laughs in the back row
-,13,END,,,,,,,,,,,,
+section,start,source,in,speed,zoom,cx,cy,fit,dissolve,sound_db,sound_lead,sound_tail,music_db,tags,what
+Opening,0,CLIP_12,3.3,.5,,,,,,,,,,HERO,first look into the lens
+Opening,4,CLIP_07,4.2,.5,,,,,,,,,,,hands fixing a collar
+Joy,7.2,CLIP_31,1,1,,,,,,-14,,1.5,,HERO,big laugh
+Heart,10.4,PHOTO_12,,,1.95,.755,.415,,.5,,,,,FRIEND,a friend laughs in the back row
+,13,END,,,,,,,,,,,,,
 ```
 
-Timelines made before v2.3 have no `sound_lead` and `sound_tail`. They still work.
+Timelines made before v2.3 have no `sound_lead` and `sound_tail`, and before v2.7 no `music_db`. They still work.
 
 Times accept seconds or m:ss. If a spreadsheet app turns `00020` into `20`, the kit still finds the clip. Names shown with a folder, such as `A/CLIP1.mp4`, mean two cards held a file with the same name. Use the name exactly as `log/clips.csv` shows it.
 
@@ -47,9 +48,14 @@ Times accept seconds or m:ss. If a spreadsheet app turns `00020` into `20`, the 
 | `song_mood` | happy, calm or nostalgic, in the user's words |
 | `song_approved` | Written by `hl.py song --approve` after the user's yes. Do not type it by hand |
 | `sound.lead`, `sound.tail` | How long clip sound starts before a cut and fades after it. 0.8 and 2.4 seconds |
+| `sound.duck` | How many dB the music goes down under voices and play. 8. With 0 it never dips. Projects made before v2.7 do not have it, so their music stays at one level |
+| `sound.voice_over` | How many dB voices and play sit above the music under them. 8. The clip is raised for it, at most 12 dB over its own recording. With 0 only `sound_db` counts |
 | `sound.music_end` | Seconds the music fades at the end. 5 |
 | `sound.own_ending` | `auto` keeps the song's own ending when the film reaches it and it dies away, `keep` always keeps it if the film reaches it, `fade` always fades |
-| `title_card` | `lines` (the second is the big one), `side` (left, right, center), `height` (0 top to 1 bottom), `size` (1 is normal, 1.5 is half as big again), `seconds`. A title that is too wide is made to fit. Keep it off the face |
+| `photos` | `use` (yes or no), `about` (how many), `kind` (posed, candid or both). `hl.py check` compares the film with it |
+| `play_in_full` | Clips that must run from start to end, by their names in `log/clips.csv`. `[]` means none |
+| `opening_title` | `on` (true or false), `lines` (the first is the big one), `seconds`, `side`, `height`, `size`, `color` (light or dark). It lies over the first shot, and carries on over the next cut if it is longer |
+| `title_card` | The closing title, on the last shot. `lines` (the second is the big one), `side` (left, right, center), `height` (0 top to 1 bottom), `size` (1 is normal, 1.5 is half as big again), `seconds`. A title that is too wide is made to fit. Keep it off the face |
 | `film_look` | One look for the whole film: `warmth`, `shadows` and `color` from -1 to 1, `fade` from 0 to 1. Zero leaves the clean look. Written by `hl.py styles --pick` or `--set` |
 | `look_picked` | Written by `hl.py styles` after the user's choice. Do not type it by hand |
 | `look.lighten_faces` | `false`: no face is made lighter than it was filmed. `true` only when the user asks |

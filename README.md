@@ -20,12 +20,12 @@ It is not a video editor with buttons, and it does not make videos without foota
 ## What it does
 
 1. **Logs** every clip and photo: sharpness, light, faces, speech and the time it was filmed.
-2. **Asks** who is who, who should get more time, the mood of the music and the look.
+2. **Asks** who is who, who should get more time, the mood of the music, the look, and if you want photos and a title.
 3. **Plans** the film as a simple table that you can open in a spreadsheet app.
 4. **Crops and grades** each shot. It is built to never make a face lighter than it was filmed, and it checks every face
    it can find.
-5. **Mixes** your song with real sound from the clips, with slow fades, and checks for abrupt endings.
-6. **Shows you the plan** before the first full render.
+5. **Mixes** your song with real sound from the clips. The music goes down smoothly under voices, laughs and play.
+6. **Shows you the plan** before the first full render, and warns about repeated moments and heads that are cut.
 7. **Renders and reviews** the film, then makes a smaller copy for sharing.
 
 You bring the song. Memontage does not include or make music.
@@ -58,6 +58,8 @@ A shortened, made-up example:
 - Face detection misses faces that are small, turned away or in the dark.
 - Faces were tested on ten made-up skin tones, from very light to very dark, and on clips from one real event. That is not
   every person in every light. Check the faces in your own film.
+- Voices and play are found by measuring the sound. It can miss a quiet voice, or take wind for play.
+- The repeat check can miss the same moment filmed from a very different side.
 - It is slow. Logging takes roughly 10 seconds for each minute of footage, and longer for 4K. Rendering takes longer still.
   Allow about 1.5 GB of free space for a 3 minute film.
 - Tested on Linux, and on a Mac through the Claude desktop app. Not tested on Windows.
@@ -109,7 +111,7 @@ Memontage adds one folder to the root of your videos folder, and everything it m
 
 ## Try it without Claude and without your own footage
 
-This makes a 15 second film from test patterns, runs 18 checks on the way, and takes a few minutes. The film shows that
+This makes a 15 second film from test patterns, runs 32 checks on the way, and takes a few minutes. The film shows that
 everything works on your computer. It is not pretty, and there are no real people in it.
 
 ```

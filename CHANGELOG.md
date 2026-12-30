@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.7, 30 December 2026
+- Photos: asks if you want them, how many, and posed or candid. Also asks if any clip must play in full.
+- The music dips smoothly under voices, laughs and play, and voices are raised above it. One setting for the film, one for a shot.
+- Warns when a photo or clip repeats a moment that is already in the film, and suggests swaps.
+- Shows the exact first and last frame of every moving photo, and warns when a face or head is cut.
+- Opening title: on or off, text and length. It is off by default.
+- Films from older versions render the same. The dip and the opening title stay off in them until you turn them on.
+
 ## 2.6, 30 December 2026
 - The project folder is now called `_memontage`. It is made in the root of the folder that holds your videos.
 - The tools are installed in `_memontage/tools`. `hl.py new` does this by itself and never replaces tools that are already there.

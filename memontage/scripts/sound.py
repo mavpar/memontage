@@ -1,5 +1,5 @@
 # Memontage. Copyright 2026 mavpar. SPDX-License-Identifier: Apache-2.0
-"""The film's sound: smooth clip sound under and across the cuts, music underneath, and three checks. Originals are only read.
+"""The film's sound: smooth clip sound under and across the cuts, music underneath that dips under voices, and four checks. Originals are only read.
 Every clip sound starts before its cut and fades slowly after it, so nothing stops at a cut. hl.py fills in H."""
 
 import os, csv, json, subprocess, hashlib, numpy as np
@@ -143,7 +143,7 @@ def one(P, q):
 
 
 def music(P, tot):
-    """the song at its level, never lowered at a cut, with the slow fade at the end"""
+    """the song at its level, with the slow fade at the end. dip() lowers it under voices afterwards, never at a cut"""
     N = int(round(tot * SR))
     f = P.song()
     fade = float(P.snd['music_end'])
@@ -228,7 +228,71 @@ def talk(S, a, b, share):
     return bool(k.any() and s[k].mean() >= share)
 
 
-# ---------- the three checks ----------
+# ---------- music under voices ----------
+SHARE = 0.15  # this much speech in a shot makes it a shot with a voice
+SWING = 4.5  # dB between the loud and the quiet moments. Voices, laughs and play measured 5.5 to 12, fountains, trains and rain 1 to 3.4
+MOST = 12.0  # a quiet voice is never raised more than this over its own recording, or its noise comes up too
+BEFORE, DOWN, UP, JOIN = (
+    0.8,
+    1.5,
+    2.2,
+    5.0,
+)  # the music starts down before the cut and comes back slowly. Closer voices share one dip
+
+
+def depth(P, r):
+    """how many dB the music goes down in this shot, and whether the user or the plan has set it by hand"""
+    v = str(r.get('music_db') or '').strip()
+    return (abs(float(v)), True) if v else (float(P.snd['duck']), False)
+
+
+def voice(q, x, S):
+    """'voice', 'play' or '' for one clip sound, from its own shot only"""
+    if talk(S, 0, q['d'], SHARE):
+        return 'voice'
+    b = x[int(q['lead'] * SR) :][: int(q['d'] * SR)]
+    h = int(0.05 * SR)
+    n = len(b) // h
+    if n < 8:
+        return ''
+    l = db(np.sqrt((b[: n * h].reshape(n, h, 2).astype('f8') ** 2).mean((1, 2))))
+    loud = np.percentile(l, 95) - float(q['r']['sound_db'])
+    return 'play' if loud > -45 and np.percentile(l, 95) - np.percentile(l, 20) >= SWING else ''
+
+
+def dip(M, spans):
+    """lowers the music smoothly. spans: [from, to, dB]. Returns the dB taken away at every sample"""
+    J = []
+    for a, b, d in sorted(spans):
+        if J and a - J[-1][1] < JOIN:
+            J[-1][1] = max(J[-1][1], b)
+            J[-1][2] = max(J[-1][2], d)
+        else:
+            J.append([a, b, d])
+    t = np.arange(len(M), dtype='f4') / SR
+    e = np.zeros(len(M), 'f4')
+    for a, b, d in J:
+        go = ease((t - (a - BEFORE)) / DOWN) if a > 0 else 1.0  # a film that opens on a voice opens with low music
+        e = np.maximum(e, d * np.minimum(go, ease((b + UP - t) / UP)).astype('f4'))
+    if J:
+        M *= (10 ** (-e / 20))[:, None].astype('f4')
+    return e
+
+
+def quiet_talk(P, R):
+    """shots where someone seems to talk although the clip's own sound is off"""
+    out = []
+    for r in R:
+        if r['m']['kind'] != 'video' or not r['m'].get('audio') or r.get('sound_db'):
+            continue
+        d = r['d'] * r['sp']
+        S = speech(P, dict(r=r, src=r['source'], tin=r['tin'], lead=0, end=d))
+        if talk(S, 0, d, 0.3):
+            out.append(f"{r['id']} {H.mmss(r['t0'])} {r['source']}")
+    return out
+
+
+# ---------- the checks ----------
 def abrupt(x, y, q):
     """measured on the finished clip sound: the moment it drops 20 dB or more in half a second although the clip itself goes on"""
     if q['cross_out'] or not len(y):
@@ -268,8 +332,31 @@ def report(P, R, name=None, mix=False):
     sp = True
     mm = H.mmss
     M, note = music(P, tot)
-    for q in Q:
-        x, y = one(P, q)
+    X = [(q,) + one(P, q) for q in Q]
+    spans = []
+    for q, x, _ in X:
+        d, hand = depth(P, q['r'])
+        q['front'] = 'by hand' if hand and d else '' if hand or not d else voice(q, x, speech(P, q))
+        if q['front']:  # when the clip runs out, the music comes back sooner
+            spans.append([q['t0'], q['t0'] + (q['d'] if q['end'] - q['d'] > 0.8 else max(0.3, q['end'] - 1)), d])
+    for r in R:
+        if str(r.get('music_db') or '').strip() and not r.get('sound_db') and depth(P, r)[0]:
+            spans.append([r['t0'], r['t0'] + r['d'], depth(P, r)[0]])
+    down = dip(M, spans) if P.song() else np.zeros(len(M), 'f4')
+    F = []
+    for q, x, y in X:
+        if q['front'] and P.song():
+            a, b = int(q['t0'] * SR), int((q['t0'] + min(q['d'], max(0.3, q['end'] - 0.5))) * SR)
+            k = int(q['lead'] * SR)
+            rms = lambda z: float(db(np.sqrt((z.astype('f8') ** 2).mean()))) if len(z) else -140.0
+            m, own = rms(M[a:b]), rms(y[k : k + b - a])
+            over = float(P.snd['voice_over'])
+            most = MOST - float(q['r']['sound_db'])
+            up = min(max(0.0, most), max(0.0, m + over - own)) if over and own > -90 else 0.0
+            if up:
+                x *= np.float32(10 ** (up / 20))
+                y *= np.float32(10 ** (up / 20))
+            F.append([q, float(down[a:b].max()) if b > a else 0.0, up, own + up - m])
         i = int(round((q['t0'] - q['lead']) * SR))
         j = max(0, i)
         z = y[j - i :][: N - j]
@@ -341,7 +428,8 @@ def report(P, R, name=None, mix=False):
             ]
         )
         w.writerows(rows)
-    print(f"Sound: {len(Q)} clip sounds. Music {note}.")
+    lo = f", and dips under voices and play in {len(F)} shots" if F else ''
+    print(f"Sound: {len(Q)} clip sounds. Music {note}{lo}.")
     print(f"1. Abrupt endings: {len(A) or 'none'}")
     [print('   look at ', a) for a in A]
     print(
@@ -354,7 +442,22 @@ def report(P, R, name=None, mix=False):
     )
     for r in V:
         print(f"   listen   {r[0]} to {r[1]}  shot {r[3]} {r[4]}, {r[7]}, clip {r[8]} dB, music {r[9]} dB")
+    P.raised = any(up for _, _, up, _ in F)
+    if P.song():
+        off = ' It is off for this film: sound.duck is 0 or not set' if not P.snd['duck'] else ''
+        print(f"4. Music under voices and play: {len(F) or 'none'}.{off}")
+        for q, d, up, gap in F:
+            w = f"   {q['id']} {mm(q['t0'])} {q['src']} ({q['front']}): music down {d:.0f} dB, clip " + (
+                f"raised {up:.0f} dB, " if up >= 0.5 else ''
+            )
+            print(w + f"{abs(gap):.0f} dB {'over' if gap >= 0 else 'UNDER'} the music")
+            if P.snd['voice_over'] and gap < float(P.snd['voice_over']) - 1:
+                print(
+                    f"   look at  {q['id']}: this clip is very quiet, so it still does not reach {P.snd['voice_over']:g} dB over the music"
+                )
     if not mix:
+        for w in quiet_talk(P, R):
+            print(f"   ask      {w}: someone seems to talk here, and the clip's sound is off")
         return
     if Q:
         nat *= ease((tot - np.arange(N) / SR) / min(float(P.snd['music_end']) or 1.2, tot / 2))[:, None].astype('f4')

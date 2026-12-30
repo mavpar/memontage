@@ -12,8 +12,9 @@
   hl.py check                                    test timeline.csv before anything is rendered
   hl.py crop                                     propose face-led crops for rows with a blank zoom
   hl.py grade [--set SRC@IN exp=1.2 wb=.9,1,.8]  measure skin and light, or override one shot
-  hl.py sound                                    the three sound checks, no render
-  hl.py preview                                  cropped and graded frames of every shot, no render
+  hl.py sound                                    the sound checks and the music dip, no render
+  hl.py preview                                  cropped and graded frames of every shot, moving photos, repeats, no render
+  hl.py repeats                                  only the repeat check: moments that are in the film twice
   hl.py render [--draft] [--out NAME]            build the film; only changed shots render again
   hl.py goldfish FILM                            fresh-eyes sheets, 8 seconds per row, plus technical checks
   hl.py export FILM --mb 24 --height 720         a copy that fits a size limit
@@ -22,7 +23,7 @@ Run inside the event folder or its _memontage folder, or add --project DIR. Long
 continue where they stopped when run again. Needs ffmpeg, numpy,
 opencv-python, pillow, rawpy, pi-heif, onnxruntime."""
 
-VERSION = '2.6'
+VERSION = '2.7'
 import argparse, csv, hashlib, json, multiprocessing, os, re, shutil, subprocess, sys, time, threading
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, wait, FIRST_COMPLETED
 from fractions import Fraction
@@ -59,6 +60,7 @@ COLS = [
     'sound_db',
     'sound_lead',
     'sound_tail',
+    'music_db',
     'tags',
     'what',
 ]
@@ -75,10 +77,22 @@ BRIEF = {
     "song": "",
     "song_approved": "",
     "song_loudness": -16,
-    "sound": {"lead": 0.8, "tail": 2.4, "music_end": 5.0, "own_ending": "auto"},
+    "sound": {"lead": 0.8, "tail": 2.4, "music_end": 5.0, "own_ending": "auto", "duck": 8.0, "voice_over": 8.0},
     "title_card": {"lines": [], "side": "left", "height": None, "size": 1.0, "seconds": 6.0, "font": ""},
+    "opening_title": {
+        "on": False,
+        "lines": [],
+        "seconds": 5.0,
+        "side": "left",
+        "height": None,
+        "size": 1.0,
+        "color": "light",
+        "font": "",
+    },
     "people": [{"tag": "HERO", "who": "", "want": "more", "seconds": None, "share": ""}],
     "more_footage": "",
+    "photos": {"use": "", "about": None, "kind": ""},
+    "play_in_full": None,
     "must_have": [],
     "leave_out": [],
     "look": {
@@ -131,9 +145,11 @@ class Proj:
         if s.cfg is None:
             die('no project.json in ' + s.d + '. Run "hl.py new DROP" first, or add --project DIR.')
         zone(s.cfg.get('tz'))
-        s.brief = {**BRIEF, **jload(s.p('brief.json'), {})}
+        s.raw = jload(s.p('brief.json'), {})
+        s.brief = {**BRIEF, **s.raw}
         s.look = {**BRIEF['look'], **s.brief.get('look', {})}
-        s.snd = {**BRIEF['sound'], **s.brief.get('sound', {})}
+        # projects from before v2.7 have no duck and no voice_over, so their music stays at one level
+        s.snd = {**BRIEF['sound'], 'duck': 0, 'voice_over': 0, **s.raw.get('sound', {})}
         s.W, s.H = s.brief['size']
         s.v2 = s.cfg.get('color') == 2
         s.flook = {**BRIEF['film_look'], **s.brief.get('film_look', {})}
@@ -974,6 +990,25 @@ def cmd_log(a):
         S, 8, 250, 170, P.p('log', 'sheets', 'photos_%02d.jpg'), 88
     )
     print('Wrote log/clips.csv and', len(fs), 'sheets in log/sheets. Look at every sheet before planning.')
+    n = len(photos(P))
+    if n and not wants(P):
+        print(
+            f'Photos: {n} usable. Ask at stop 1: "Do you want photos in the film?" If yes: roughly how many, and posed, candid or both?'
+        )
+    elif not n:
+        print('Photos: none. Skip the photos question.')
+    if any(m['kind'] == 'video' for m in P.media.values()) and P.brief.get('play_in_full') is None:
+        print('Ask at stop 1: must any clip play in full?')
+
+
+def photos(P):  # every photo that opens. A soft photo counts too, because many good family photos are not sharp
+    return [k for k, m in P.media.items() if m['kind'] == 'still' and not m.get('bad')]
+
+
+def wants(P):  # what the user said about photos: 'yes', 'no' or ''
+    v = (P.brief.get('photos') or {}).get('use')
+    v = {True: 'yes', False: 'no'}.get(v, str(v or '').strip().lower())
+    return 'yes' if v.startswith('y') else 'no' if v.startswith('n') else ''
 
 
 def cmd_look(a):  # close look at chosen moments
@@ -1173,7 +1208,19 @@ def timeline(P, f=None):
         die('timeline.csv has no column called ' + ' or '.join(lost) + '. Columns: ' + ','.join(COLS))
     for i, r in enumerate(R):
         r['source'] = P.name(r['source'])
-        for c in ('start', 'in', 'speed', 'zoom', 'cx', 'cy', 'dissolve', 'sound_db', 'sound_lead', 'sound_tail'):
+        for c in (
+            'start',
+            'in',
+            'speed',
+            'zoom',
+            'cx',
+            'cy',
+            'dissolve',
+            'sound_db',
+            'sound_lead',
+            'sound_tail',
+            'music_db',
+        ):
             try:
                 [ts(x) for x in ((r.get(c) or '0').split(':') if c in ('cx', 'cy') else [r.get(c) or '0'])]
             except ValueError:
@@ -1304,7 +1351,10 @@ def view(P, r, im, u, W=480):
     A = P.W / P.H
     H = int(W / A)
     if r.get('fit') == 'blur':
-        return blurfit(im, W, H)
+        if r['m']['kind'] != 'still':
+            return blurfit(im, W, H)
+        im = blurfit(im, int(W * 1.25), int(H * 1.25))  # the finished film also zooms slowly into this one
+        r = dict(r, cx='', cy='', z=1.0)
     h, w = im.shape[:2]
     z = r['z'] * (1 + 0.05 * u) if r['m']['kind'] == 'still' else r['z']
     x, y, bw, bh = window(r, w, h, A, u, z)
@@ -1326,6 +1376,35 @@ def asked(p, T):  # seconds the brief wants for one person: "seconds": 40, or "s
         die(f'brief.json: share "{s}" for {p.get("tag")} is not a number. Write 30% or 0.3')
 
 
+def in_full(P, R):  # clips the user wants to see from start to end, and what is missing
+    q = P.brief.get('play_in_full') or []
+    q = [q] if isinstance(q, str) else q
+    full, warn = set(), []
+    for x in q:
+        k = P.name(str(x).strip())
+        k = k if k in P.media else os.path.splitext(k)[0]
+        if k.lower() in ('', 'no', 'none'):
+            continue
+        if k not in P.media or P.media[k]['kind'] != 'video':
+            warn.append(f'play_in_full: "{x}" is not a clip in log/clips.csv')
+            continue
+        full.add(k)
+        best, run_ = (0.0, 0.0), None  # neighbouring shots that simply carry on count as one piece
+        for r in R:
+            if r['source'] != k or r['sp'] != 1:
+                run_ = None
+                continue
+            run_ = (run_[0] if run_ and abs(run_[1] - r['tin']) < 0.1 else r['tin'], r['tin'] + r['d'])
+            best = max(best, run_, key=lambda z: z[1] - z[0])
+        dur = P.media[k]['dur']
+        if best[1] - best[0] < dur - 0.6:
+            warn.append(
+                f'{k} must play in full, {dur:.1f}s. The film shows '
+                + (f'{best[0]:.1f}s to {best[1]:.1f}s of it' if best[1] else 'none of it in one piece at normal speed')
+            )
+    return full, warn
+
+
 def cmd_check(a):
     P = Proj(a.project)
     R = timeline(P)
@@ -1335,6 +1414,8 @@ def cmd_check(a):
     T = R[-1]['t0'] + R[-1]['d']
     U = []
     odd = []
+    full, gaps = in_full(P, R)
+    warn += gaps
     for i, r in enumerate(R):
         w = lambda s: warn.append(f"{r['id']} {mmss(r['t0'])} {r['source']}: {s}")
         m = r['m']
@@ -1370,11 +1451,11 @@ def cmd_check(a):
                 and p.get('fit') == r.get('fit')
             ):
                 w('cuts to the same clip and framing as the shot before. Looks like a stutter')
-        if i > 1 and all(R[i - j]['m']['kind'] == 'still' for j in range(3)) and not r['xf']:
+        if i > 1 and all(R[i - j]['m']['kind'] == 'still' for j in range(3)) and not r['xf'] and wants(P) != 'yes':
             w('third photo in a row')
         if r['d'] < 1:
             w(f"only {r['d']:.1f}s long")
-        if r['d'] > 7 and i < len(R) - 1:
+        if r['d'] > 7 and i < len(R) - 1 and r['source'] not in full:
             w(f"{r['d']:.1f}s is a long hold")
         if 'w' in m and r.get('fit') != 'blur':
             bw = min(m['w'], m['h'] * A) / r['z']
@@ -1458,6 +1539,26 @@ def cmd_check(a):
             + str(P.brief['more_footage'])
             + '. Wait for it, or tell the user that the cut will change'
         )
+    if 'photos' in P.raw:  # projects from before v2.7 were never asked
+        ph = P.brief['photos'] or {}
+        n = len({r['source'] for r in st})
+        if not wants(P) and photos(P):
+            warn.append(f'the user was not asked about photos yet. {len(photos(P))} are usable')
+        elif wants(P) == 'no' and n:
+            warn.append(f"the user wants no photos, but {n} are in the film: {', '.join(r['source'] for r in st[:6])}")
+        elif wants(P) == 'yes' and not n:
+            warn.append('the user wants photos, and there are none in the film')
+        elif wants(P) == 'yes' and ph.get('about') and abs(n - float(ph['about'])) > max(2, 0.25 * float(ph['about'])):
+            warn.append(f"the film has {n} photos, the user asked for about {ph['about']}")
+        if n and ph.get('kind'):
+            print(f"Photos asked for: {ph['kind']}. Confirm by eye.")
+        if P.brief.get('play_in_full') is None and v:
+            warn.append('the user was not asked if any clip must play in full')
+    o = P.brief.get('opening_title') or {}
+    if o.get('on') and not any(o.get('lines') or []):
+        warn.append('the opening title is on, but it has no text. Set opening_title.lines')
+    if o.get('on') and float(o.get('seconds') or 5) < 2:
+        warn.append(f"the opening title is only {o.get('seconds')}s long. Few people can read it")
     if P.v2 and not P.brief.get('look_picked'):
         warn.append('the user has not picked a film look yet. Run hl.py styles')
     if not P.v2 and any(P.flook[k] for k in ('warmth', 'fade', 'shadows', 'color')):
@@ -1898,10 +1999,16 @@ def cmd_preview(a):
     U = [(r, u) for r in R for u in us]
     I = grabs(P, U, a)
     C = []
+    op = opening(P)
+    hid = set()
     for (r, u), im in zip(U, I):
         v = None if im is None else view(P, r, im, u, 320)
         if v is not None and g[r['id']]:
             v = look.apply(v, g[r['id']])
+        t = r['t0'] + u * r['d']
+        if v is not None and op and 0.4 < t < op[1]:
+            v, over = with_title(v, op, t)
+            over and hid.add(r['id'])
         C.append((v, f"{r['id']} {mmss(r['t0'])} {r['source']}" if u == us[0] else '', True))
     os.makedirs(P.p('review') + '/', exist_ok=True)
     H = int(213 * P.H / P.W) if P.W >= P.H else int(150 * P.H / P.W)
@@ -1917,11 +2024,255 @@ def cmd_preview(a):
     print(
         'Read across: start to end of each shot. Look for closed eyes, open mouths, cut faces, people blocking the lens, wrong colour.'
     )
+    if op:
+        print(f"Opening title: {op[1]:g}s, shown in the first {sum(r['t0'] < op[1] for r in R)} shots of the preview")
+        for k in sorted(hid):
+            print(f'look at   {k}: the opening title lies over a face. Change side or height in opening_title')
+    moving(P, R, g, a)
+    if not only:
+        repeats(P, timeline(P), a)
+
+
+def with_title(v, op, t):  # a small preview picture with the title on it, and whether it covers a face
+    im = cv2.imread(op[0], -1)
+    k = cv2.resize(im, (v.shape[1], v.shape[0]), interpolation=cv2.INTER_AREA).astype('f4')
+    f = min(0.7, op[1] / 4)
+    al = k[:, :, 3:] / 255 * float(np.clip(min((t - 0.4) / f, (op[1] - t) / f), 0, 1))
+    h, w = v.shape[:2]
+    ys, xs = np.where(k[:, :, 3] > 120)
+    over = any(
+        x * w < xs.max() and (x + a) * w > xs.min() and y * h < ys.max() and (y + b) * h > ys.min()
+        for x, y, a, b, _ in (faces(cv2.resize(v, None, fx=3, fy=3), 40, True) if len(xs) else [])
+    )
+    return (v * (1 - al) + k[:, :, :3] * al).astype('u1'), over
+
+
+def seen(r, w, h, A, u):  # the part of the source picture that is on screen at progress u, 0 to 1
+    z = r['z'] * (1 + 0.05 * u) if r['m']['kind'] == 'still' else r['z']
+    if r.get('fit') == 'blur':
+        z = 1 + 0.05 * u if r['m']['kind'] == 'still' else 1
+        k = min(A / w, 1 / h)  # the whole picture inside a frame of A x 1
+        x, y = 0.5 - A / z / 2 / (w * k), 0.5 - 1 / z / 2 / (h * k)
+        return max(0, x), max(0, y), min(1, 1 - x), min(1, 1 - y)
+    x, y, bw, bh = window(r, w, h, A, u, z)
+    return x / w, y / h, (x + bw) / w, (y + bh) / h
+
+
+def cut_faces(r, im, u, A):  # clear faces that the edge of the frame cuts, or whose hair touches the top
+    h, w = im.shape[:2]
+    x0, y0, x1, y1 = seen(r, w, h, A, u)
+    out = []
+    for f in faces(im, 22, True):
+        a, b, c, d = f[0], f[1], f[0] + f[2], f[1] + f[3]
+        vis = max(0, min(c, x1) - max(a, x0)) * max(0, min(d, y1) - max(b, y0)) / (f[2] * f[3])
+        if vis < 0.15:
+            continue  # this person is not in the shot
+        if vis < 0.93:
+            out.append('a face is cut by the edge')
+        elif b - 0.1 * f[3] < y0 and y0 > 0.005:  # measured on real photos: from 0.13 up the whole head is visible
+            out.append('the top of a head is cut')
+    return out
+
+
+def moving(P, R, g, a):  # every photo moves, at least by a slow zoom. Its first and last frame, exactly as in the film
+    S = [r for r in R if r['m']['kind'] == 'still']
+    if not S:
+        return
+    A = P.W / P.H
+    I = grabs(P, [(r, u) for r in S for u in (0.0, 1.0)], a)
+    C, W = [], []
+    for i, r in enumerate(S):
+        for u, im, n in ((0.0, I[2 * i], 'first'), (1.0, I[2 * i + 1], 'last')):
+            v = None if im is None else view(P, r, im, u, 480 if A >= 1 else 270)
+            q = [] if im is None else cut_faces(r, im, u, A)
+            if v is not None and g[r['id']]:
+                v = look.apply(v, g[r['id']])
+            C.append((v, f"{r['id']} {mmss(r['t0'])} {r['source']} {n}" + (' LOOK' if q else ''), bool(q)))
+            W += [f"{r['id']} {mmss(r['t0'])} {r['source']}: {x} in the {n} frame" for x in dict.fromkeys(q)]
+    cw = 480 if A >= 1 else 270
+    fs = tile(C, 4, cw, int(cw / A) + 3, P.p('review', 'photos_%02d.jpg'), 24)
+    print(f'\nMoving photos: first and last frame of {len(S)} photos, side by side')
+    print('\n'.join(fs))
+    for w in W:
+        print('look at  ', w + '. Change cx, cy or zoom, or use fit=blur')
+    print('Only clear faces are checked. Look at small and turned heads, and at hats near the top, yourself.')
+
+
+# ---------- repeats ----------
+def print_of(f, c={}):  # what a small picture looks like: a tiny grey copy, its colours, and its corners
+    if f not in c:
+        im = cv2.imread(f)
+        if im is None:
+            c[f] = None
+            return None
+        g = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+        k = 480 / max(g.shape)
+        n = cv2.calcHist([cv2.cvtColor(im, cv2.COLOR_BGR2HSV)], [0, 1, 2], None, [12, 4, 4], [0, 180, 0, 256, 0, 256])
+        c[f] = (
+            cv2.resize(g, (32, 32), interpolation=cv2.INTER_AREA).astype('f4'),
+            np.sqrt(n.ravel() / n.sum()),
+            *cv2.ORB_create(500).detectAndCompute(cv2.resize(g, None, fx=k, fy=k, interpolation=cv2.INTER_AREA), None),
+        )
+    return c[f]
+
+
+def alike(f, g):  # corners that line up between two pictures, and how alike the pictures are as a whole
+    a, b = print_of(f), print_of(g)
+    if a is None or b is None:
+        return 0, 0.0, 0.0
+    whole = float(cv2.matchTemplate(b[0], a[0][4:-4, 4:-4], cv2.TM_CCOEFF_NORMED).max())
+    hue = float((a[1] * b[1]).sum())
+    if a[3] is None or b[3] is None or min(len(a[3]), len(b[3])) < 20 or hue < 0.35:
+        return 0, whole, hue
+    M = [
+        m[0]
+        for m in cv2.BFMatcher(cv2.NORM_HAMMING).knnMatch(a[3], b[3], k=2)
+        if len(m) > 1 and m[0].distance < 0.78 * m[1].distance
+    ]
+    if len({m.trainIdx for m in M}) < 8:
+        return 0, whole, hue
+    A, ok = cv2.estimateAffinePartial2D(
+        np.float32([a[2][m.queryIdx].pt for m in M]),
+        np.float32([b[2][m.trainIdx].pt for m in M]),
+        ransacReprojThreshold=6,
+    )
+    size = 0 if A is None else np.hypot(A[0, 0], A[1, 0])
+    # shrunk to a point, or turned by more than 40 degrees: that is chance, not the same scene
+    if not 0.5 < size < 2 or A[0, 0] < 0.77 * size:
+        return 0, whole, hue
+    return len({m.trainIdx for m, k in zip(M, ok.ravel()) if k}), whole, hue
+
+
+def small(P, k, a=0.0, b=0.0):  # up to three logged pictures of one moment
+    d = tdir(P, k)
+    J = [0] if P.media[k]['kind'] == 'still' else sorted({round((a + u * (b - a)) * 2) for u in (0.1, 0.5, 0.9)})
+    return [f for f in (f'{d}/{j:05d}.jpg' for j in J) if os.path.exists(f)]
+
+
+def same(x, y):  # why two moments are the same one, or ''. x and y: source, from, to, taken, pictures
+    if x[0] == y[0] and (x[3] is None or min(x[2], y[2]) - max(x[1], y[1]) > 0.3 or x[1] == x[2]):
+        return 'the same footage', None
+    gap = max(0, max(x[3] + x[1], y[3] + y[1]) - min(x[3] + x[2], y[3] + y[2]))
+    best, why = (0, 0.0, 0.0, None, None), ''
+    for f in x[4]:
+        for g in y[4]:
+            best = max(best, (*alike(f, g), f, g), key=lambda q: q[:2])
+    n, whole, hue = best[:3]
+    if n >= 25:
+        why = 'nearly the same picture'
+    elif gap <= 60 and (n >= 12 or whole > 0.8 and hue > 0.85):
+        why = f'the same moment, filmed {gap:.0f}s apart' if gap >= 1 else 'the same moment'
+    return why, best[3:]
+
+
+def repeats(P, R, a):  # warns, never blocks
+    if not all(small(P, r['source'], r['tin'], r['tin'] + r['d'] * r['sp']) for r in R):
+        print('\nRepeats: NOT CHECKED, the log cache is gone. Run hl.py log again, then hl.py repeats')
+        return
+    B = []
+    for r in R:
+        still_ = r['m']['kind'] == 'still'
+        e = 0.0 if still_ else r['tin'] + r['d'] * r['sp']
+        B.append((r['source'], r['tin'], e, r['m']['taken'], small(P, r['source'], r['tin'], e)))
+    print('\nRepeats: every shot compared with every other')
+    known = lambda r: 'callback' in (r['tags'] + ' ' + r['what']).lower()
+    hit = {}
+    C = []
+    for i, r in enumerate(R):
+        if known(r):
+            continue
+        for j in range(i):
+            if known(R[j]):
+                continue
+            why, pics = same(B[i], B[j])
+            if why:
+                hit.setdefault(i, []).append((j, why, pics or (B[i][4][0], B[j][4][0])))
+    taken = []
+    for i, L in hit.items():
+        r = R[i]
+        j, why, pics = min(L, key=lambda q: (q[1] != 'the same footage', q[1] != 'nearly the same picture', i - q[0]))
+        also = [R[q[0]]['id'] for q in L if q[0] != j]
+        print(
+            f"look at   {r['id']} {mmss(r['t0'])} {r['source']} and {R[j]['id']} {mmss(R[j]['t0'])} {R[j]['source']}: {why}"
+            + (f". Also like {', '.join(also)}" if also else '')
+        )
+        w = swap(P, R, B, i, taken)
+        if w:
+            taken += w
+            print('          swap for: ' + ', '.join(k if t is None else f'{k}@{t:g}' for k, t, _ in w))
+        else:
+            print('          no unused moment near it was found. Shorten it, or take it out')
+        C += [
+            (cv2.imread(pics[0]), f"{r['id']} {r['source']}", True),
+            (cv2.imread(pics[1]), f"{R[j]['id']} {R[j]['source']}", True),
+        ]
+        C += [(cv2.imread(f), 'swap: ' + (k if t is None else f'{k}@{t:g}'), False) for k, t, f in w]
+        C += [(None, '', False)] * (-len(C) % 5)
+    if not hit:
+        print('none found')
+        return
+    os.makedirs(P.p('review') + '/', exist_ok=True)
+    print('\n'.join(tile(C, 5, 320, 240, P.p('review', 'repeats_%02d.jpg'), 40)))
+    print(
+        'This is a warning. Keep a repeat that is meant, with "callback" in its tags. The swaps are chosen by time and faces, so look at them first.'
+    )
+
+
+def swap(P, R, B, i, taken, kind=None):  # up to three unused moments near this one that look like nothing in the film
+    r, now = R[i], B[i][3] + B[i][1]
+    people = bool(r['tags'])
+    kind = kind or r['m']['kind']
+    used = [(b[3] + b[1], b[3] + b[2]) for b in B]
+    C = []
+    for k, m in P.media.items():
+        if m['kind'] != kind or m.get('bad') or abs(m['taken'] - now) > 6 * 3600:
+            continue
+        L = lg(P, k)
+        if not L:
+            continue
+        if m['kind'] == 'still':
+            C.append((abs(m['taken'] - now), k, None, m['taken'], len(L['frames'][0]['faces'])))
+        else:
+            C += [
+                (abs(m['taken'] + w['t'] - now), k, w['t'], m['taken'] + w['t'], w['face'] > 0)
+                for w in L['windows']
+                if w['t'] + r['d'] * r['sp'] < m['dur']
+            ]
+    out = []
+    n = 0
+    for _, k, t, at, face in sorted(C, key=lambda q: q[0]):
+        if (
+            people
+            and not face
+            or any(a - 60 < at < b + 60 for a, b in used)
+            or any(abs(at - q) < 60 for q in [z[3] for z in out])
+        ):
+            continue
+        n += 1
+        if n > 40:
+            break
+        f = small(P, k, t or 0, (t or 0) + r['d'])
+        if not f or any(z[0] == k and z[1] == t for z in taken):
+            continue
+        near = [b for b in B if abs(b[3] + b[1] - at) < 7200]
+        if any(alike(f[0], g)[0] >= 12 for b in near for g in b[4][:2]):
+            continue
+        out.append((k, t, f[len(f) // 2], at))
+        if len(out) == 3:
+            break
+    if not out and kind == 'video' and wants(P) != 'no':
+        return swap(P, R, B, i, taken, 'still')  # no clip is left near it, but a photo may be
+    return [q[:3] for q in out]
+
+
+def cmd_repeats(a):
+    P = Proj(a.project)
+    repeats(P, timeline(P), a)
 
 
 # ---------- render ----------
 def shot(j):
-    P, r, p, title, draft = j
+    P, r, p, title, draft, op = j
     W, H = (P.W, P.H) if not draft else (P.W // 2 // 2 * 2, P.H // 2 // 2 * 2)
     m = r['m']
     n = r['n'] + r['tail']
@@ -1949,6 +2300,7 @@ def shot(j):
             title and [open(title, 'rb').read().hex()[:4000], P.brief['title_card']],
             'k4' if m.get('full') else 'k3' if m.get('hdr') else 'k2',
         ]
+        + ([hashlib.md5(open(op[0], 'rb').read()).hexdigest(), op[1], r['t0']] if op else [])
     )
     out = os.path.join(
         P.cache,
@@ -2000,10 +2352,14 @@ def shot(j):
                 + post
             )
     d = n / float(P.fps)
+    if op:  # the opening title keeps its place in film time, also when it runs over a cut
+        inp += ['-loop', '1', '-framerate', fps, '-t', f'{d+1:.2f}', '-i', op[0]]
+        q = op[1]
+        vf += f"[o0];[1:v]scale={W}:{H},format=rgba,setpts=PTS+{r['t0']:.4f}/TB,fade=t=in:st=0.4:d={min(.7, q/4):.2f}:alpha=1,fade=t=out:st={q-min(.7, q/4):.2f}:d={min(.7, q/4):.2f}:alpha=1,setpts=PTS-{r['t0']:.4f}/TB[ot];[o0][ot]overlay=0:0,format=yuv420p"
     if title:
         q = min(P.brief['title_card']['seconds'], d - 0.5)
         inp += ['-loop', '1', '-framerate', fps, '-t', f'{d+1:.2f}', '-i', title]
-        vf += f"[v0];[1:v]scale={W}:{H},format=rgba,fade=t=in:st={d-q:.2f}:d=1.2:alpha=1[t];[v0][t]overlay=0:0,fade=t=out:st={d-1.3:.2f}:d=1.3[v]"
+        vf += f"[v0];[{2 if op else 1}:v]scale={W}:{H},format=rgba,fade=t=in:st={d-q:.2f}:d=1.2:alpha=1[t];[v0][t]overlay=0:0,fade=t=out:st={d-1.3:.2f}:d=1.3[v]"
     else:
         vf += '[v]'
     cmd = (
@@ -2076,8 +2432,15 @@ def shot(j):
     return r['id'], out, time.time() - t0
 
 
-def titlecard(P):
-    T = P.brief['title_card']
+def opening(P):  # the opening title as a picture and its seconds, or None when it is off
+    T = {**BRIEF['opening_title'], **(P.brief.get('opening_title') or {})}
+    if not T['on'] or not any(T['lines'] or []):
+        return None
+    return titlecard(P, T, 'opening.png', 0), max(1.5, float(T['seconds'] or 5))
+
+
+def titlecard(P, T=None, name='title.png', first=1):  # first: the line that is the big one
+    T = T or P.brief['title_card']
     L = [x for x in T.get('lines', []) if x]
     if not L:
         return None
@@ -2092,8 +2455,8 @@ def titlecard(P):
     f = next((x for x in F if x and os.path.exists(x)), None)
     im = Image.new('RGBA', (P.W, P.H))
     d = ImageDraw.Draw(im)
-    big = max(range(len(L)), key=lambda i: -abs(i - 1)) if len(L) > 1 else 0
-    S = [int(P.H * (0.075 if i == big else 0.036 if i < big else 0.03)) for i in range(len(L))]
+    big = max(range(len(L)), key=lambda i: -abs(i - first)) if len(L) > 1 else 0
+    S = [int(P.H * (0.075 if i == big else 0.036 if i < big else 0.03 if first else 0.044)) for i in range(len(L))]
     ft = [ImageFont.truetype(f, s) if f else ImageFont.load_default(s) for s in S]
     hgt = T.get('height') or (0.5 if P.W >= P.H else 0.82)
     y = P.H * hgt - sum(S) * 0.75
@@ -2109,14 +2472,15 @@ def titlecard(P):
         ft = [ImageFont.truetype(f, s) if f else ImageFont.load_default(s) for s in S]
         print(f'The title is too wide at size {z:g}. It was made to fit, at size {z*k:.1f}.')
     y = min(max(P.H * hgt - sum(S) * 0.75, P.H * 0.05), P.H * 0.95 - sum(S) * 1.5)
+    dark = T.get('color') == 'dark'
     for t, s, q in zip(L, S, ft):
         w = d.textlength(t, font=q)
         x = {'left': P.W * 0.075, 'right': P.W * 0.925 - w, 'center': (P.W - w) / 2}[side]
-        d.text((x, y), t, font=q, fill=(255, 250, 242, 255))
+        d.text((x, y), t, font=q, fill=(52, 40, 34, 255) if dark else (255, 250, 242, 255))
         y += s * 1.5
-    sh = Image.new('RGBA', im.size, (0, 0, 0, 0))
+    sh = Image.new('RGBA', im.size, (255, 255, 255, 0) if dark else (0, 0, 0, 0))
     sh.putalpha(im.getchannel('A').filter(ImageFilter.GaussianBlur(P.H / 120)).point(lambda v: int(v * 0.7)))
-    o = os.path.join(P.cache, 'title.png')
+    o = os.path.join(P.cache, name)
     Image.alpha_composite(sh, im).save(o)
     return o
 
@@ -2147,7 +2511,8 @@ def cmd_render(a):
     B = develop(P, [r['m'] for r in R])
     B and die('cannot read ' + str(B))
     t0 = time.time()
-    J = [(P, r, g[r['id']], ti if r is R[-1] else None, a.draft) for r in R]
+    op = opening(P)
+    J = [(P, r, g[r['id']], ti if r is R[-1] else None, a.draft, op if op and r['t0'] < op[1] else None) for r in R]
     res = {k: (f, s) for k, f, s in pool(shot, J, a.budget, a.jobs)}
     print(
         f'{len(res)} of {len(R)} shots ready, {sum(1 for f,s in res.values() if s)} rendered now, {time.time()-t0:.0f}s'
@@ -2232,7 +2597,8 @@ def cmd_render(a):
             '-i',
             '-',
             '-af',
-            'alimiter=limit=0.94:level=0',
+            # raised voices, laughs and claps have high peaks, and AAC adds a little more
+            'alimiter=limit=0.7:attack=4:release=120:level=0' if P.raised else 'alimiter=limit=0.94:level=0',
             '-c:a',
             'pcm_s24le',
             au,
@@ -2575,8 +2941,9 @@ def cmd_status(a):  # where a project stands, for coming back later
     t = os.path.exists(os.path.join(P.d, 'timeline.csv'))
     who = any(p.get('who') for p in b['people'])
     print(
-        f"{P.d}\nStory: {b['story_in_one_line'] or '(not written)'}\nFiles: {n}, thumbnails ready for {ok}\nSong: {os.path.basename(P.song()) or '(none)'}{'' if P.song_ok() else ', NOT APPROVED by the user yet'}. Mood: {b.get('song_mood') or '(not asked)'}\nFilm look: {(P.flook['name'] or 'set by hand' if b.get('look_picked') else 'NOT PICKED by the user yet') if P.v2 else 'colour from before v2.4'}. More footage coming: {b.get('more_footage') or '(not asked)'}\nPeople: "
+        f"{P.d}\nStory: {b['story_in_one_line'] or '(not written)'}\nFiles: {n}, thumbnails ready for {ok}\nSong: {os.path.basename(P.song()) or '(none)'}{'' if P.song_ok() else ', NOT APPROVED by the user yet'}. Mood: {b.get('song_mood') or '(not asked)'}. Music dip under voices: {'%g dB' % P.snd['duck'] if P.snd['duck'] else 'off'}\nFilm look: {(P.flook['name'] or 'set by hand' if b.get('look_picked') else 'NOT PICKED by the user yet') if P.v2 else 'colour from before v2.4'}. More footage coming: {b.get('more_footage') or '(not asked)'}\nPeople: "
         + (', '.join(f"{p['tag']} = {p.get('who') or '?'} ({p.get('want','')})" for p in b['people']))
+        + f"\nPhotos: {len(photos(P))} usable, wanted: {wants(P) or '(not asked)'}. Opening title: {'on' if (b.get('opening_title') or {}).get('on') else 'off'}"
         + f"\nTimeline: {'yes' if t else 'not yet'}\nFilms, oldest first: {', '.join(vs) or 'none'}"
     )
     if gone:
@@ -2647,6 +3014,7 @@ def main():
     q.add_argument('--redo', action='store_true')
     q.add_argument('--set', nargs='+')
     add('preview').add_argument('--only')
+    add('repeats')
     q = add('render')
     q.add_argument('--draft', action='store_true')
     q.add_argument('--out')

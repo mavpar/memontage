@@ -59,6 +59,8 @@ Originals are read only. Each project lives in `_memontage/`, in the root of the
 ### 2. Watch (Assistant editor)
 Open every sheet in `log/sheets/`, and `log/clips.csv`. Use `hl.py look SOURCE@10-14` for a close look at any moment. Write `log/notes.md`: the events in order, the best moments, every good smile of the hero, real laughs, and what is missing. Do not plan from the numbers alone. The best window score finds sharp and steady, not meaningful.
 
+Keep a soft or slightly blurred photo when the moment is good. Many of the best family photos are not sharp. Mention it once, and let the user decide.
+
 Count the good moments. A film needs about 25 for each minute. If there are fewer, plan a shorter film and say why.
 
 ### 3. Stop 1: ask who and what
@@ -71,8 +73,11 @@ Send a second picture with it: `hl.py styles` shows three film looks (clean, war
 3. Which of the three looks: 1, 2 or 3? Or what should change: warmer, more faded, deeper shadows, stronger colour? Save the answer with `hl.py styles --pick 2`, or `--set warmth=.3 fade=.5`. Pick for them only if they said that you should choose. A full render waits for it.
 4. What mood should the music have: happy, calm or nostalgic? Save it as `song_mood`.
 5. Which song, and must it play in full? Or what length? If the folder holds exactly one song, suggest it and say if it fits the mood. It still needs a yes.
-6. Is more footage coming, phone clips above all? Save it as `more_footage`, "no" or what is missing. Late clips move every cut, so wait for them if you can.
-7. Who will watch it? Before anything goes public, remind them to get consent from the people in it, above all from the parents of any child, and to check that they may use the music. A commercial song may also be muted or blocked.
+6. **Photos:** `hl.py log` says how many are usable. If there are any, ask "Do you want photos in the film?" If yes, also ask roughly how many, and posed, candid or both. If no, use video only. If there are none, skip this question. Save it as `photos`: `use` (yes or no), `about` (a number), `kind`.
+7. Must any clip play in full? Save the names from `log/clips.csv` in `play_in_full`, or `[]` for none. Such a clip runs in one piece, at normal speed, with its own sound on.
+8. Do they want an opening title? If yes, which text, and for how many seconds? Save it in `opening_title`. It is off until they ask for it, and it lies over the first shot, so the film does not get longer.
+9. Is more footage coming, phone clips above all? Save it as `more_footage`, "no" or what is missing. Late clips move every cut, so wait for them if you can.
+10. Who will watch it? Before anything goes public, remind them to get consent from the people in it, above all from the parents of any child, and to check that they may use the music. A commercial song may also be muted or blocked.
 
 Save the answers in `brief.json` (fields in `references/timeline.md`). Give each key person a `tag`. If the user said to go ahead alone, state your assumptions and continue.
 
@@ -81,7 +86,7 @@ Save the answers in `brief.json` (fields in `references/timeline.md`). Give each
 
 **The user approves the song before the first full render.** Send them the file so they can play it. If they want the film and the song to stay in their folder, send neither: say where the files are, and let them play them there. A yes is welcome at any time, and stop 2 is the last moment. After a clear yes in the chat, run `hl.py song --approve`. Never run it on your own judgment. A full render refuses to start without it, a draft does not. A new song or a new `--order` needs a new yes.
 
-The music plays under every cut at one level and fades over the last 5 seconds. If the film ends where the song ends and the song dies away by itself, that ending is kept.
+The music plays on under every cut, goes down smoothly under voices and play (step 8), and fades over the last 5 seconds. If the film ends where the song ends and the song dies away by itself, that ending is kept.
 
 ### 5. Timeline (Director, Editor)
 Read `references/rules.md`, then write the story in one line in `brief.json` and the shots in `timeline.csv`. Run `hl.py check`. Fix every MUST FIX. For each "look at", fix it or be able to say why it stays. It compares seconds per person with the brief. Close a big gap now, not after the render.
@@ -98,10 +103,19 @@ Skin colour is only adjusted in shots with a clear face. A possible face, such a
 
 The film look from stop 1 lies over every clip from every camera. To change it later, use `hl.py styles --set`, with the user's word.
 
-Then `hl.py preview`. Look at every row, first and last frame most of all.
+Then `hl.py preview`. Look at every row, first and last frame most of all. It also does three more things:
+- **Moving photos.** Every photo zooms slowly, and some pan. `review/photos_01.jpg` shows the exact first and last frame of each. Fix every head or face that is cut. Only clear faces are checked, so look at small and turned heads and at hats yourself.
+- **Repeats.** It compares every shot with every other and warns when a photo or clip shows a moment that is already in the film, near copies too. `review/repeats_01.jpg` shows each pair with up to three swaps. Look at the swaps, then tell the user which repeats you found and what you suggest. It is a warning, never a block. If a repeat is meant, write `callback` in its tags. The same moment filmed from a very different side can be missed, so look for those yourself. `hl.py repeats` runs only this check.
+- **Opening title,** if it is on. Check that it lies on a calm part of the picture and not over a face. `color` can be `dark` for a light background.
 
 ### 8. Sound checks, then stop 2: approve the plan
-Clip sound is smooth by default: it starts up to 0.8 seconds before its cut and fades slowly for up to 2.4 seconds under the next shot. Run `hl.py sound`. It measures three things:
+**The music goes down under voices.** In every shot where the clip's own sound is on and someone speaks, laughs or plays, the music dips by 8 dB, starting before the cut, and comes back slowly. The clip is raised until it sits 8 dB over the music. Steady noise such as rain, a train or a fountain does not count. So first turn on `sound_db` for the shots that should be heard. Then:
+- Whole film: `sound.duck` is how far the music goes down, `sound.voice_over` is how far voices sit above it. 0 turns either off.
+- One shot: `music_db` in `timeline.csv`. 0 keeps the music up, 10 forces a dip of 10 dB, blank is automatic.
+- `hl.py sound` lists every dip, and also asks about shots where someone seems to talk while the clip's sound is off. Decide each one, or ask the user.
+- It can take gusts of wind or bumps for play. Name two or three dips that the user should check by ear.
+
+Clip sound is smooth by default: it starts up to 0.8 seconds before its cut and fades slowly for up to 2.4 seconds under the next shot. Run `hl.py sound`. It also measures three things:
 1. **Clip sound that ends in half a second or less.** Usually the clip runs out. Start the shot earlier in the clip, or leave its sound off.
 2. **Speech that may be cut by a fade.** Move the cut to a pause, change `sound_tail` for that shot, or set it to 0.
 3. **Every stretch of clip sound heard outside its own shot,** in `review/plan_sound.csv`. The ones with possible speech are printed. Give the user that list with film times, so they can listen for private talk. Set `sound_lead` and `sound_tail` to 0 where they want it gone.
@@ -111,7 +125,7 @@ The speech check guesses. It can take noise for talk and it can miss quiet talk.
 Show the preview sheets, now cropped and graded, and ask for a yes to the song if you do not have it. Add the story in one line, the sections with times, and seconds per person. Point out your two or three weakest shots yourself. Changing a plan takes a minute, changing a finished film takes much longer. Skip this stop only if they asked for no questions.
 
 ### 9. Render, then goldfish
-`hl.py render --out v1`, then `hl.py goldfish v1`. The render repeats the three sound checks and writes `review/v1_sound.csv`. If the sheet says MISMATCH, do not trust it. It also compares faces in the finished film with the original clips. Look at each 8 second row as someone who knows nobody there: hold, soft or drop. Go through `references/rules.md` again. Fix every drop and every awkward moment, then render the next version. Only changed shots render again. Deliver the version that passed, not the first one.
+`hl.py render --out v1`, then `hl.py goldfish v1`. The render repeats the sound checks and writes `review/v1_sound.csv`. If the sheet says MISMATCH, do not trust it. It also compares faces in the finished film with the original clips. Look at each 8 second row as someone who knows nobody there: hold, soft or drop. Go through `references/rules.md` again. Fix every drop and every awkward moment, then render the next version. Only changed shots render again. Deliver the version that passed, not the first one.
 
 ### 10. Deliver
 Keep the full version in `renders/` and send a copy the user can play: `hl.py export v2 --mb 24 --height 720` suits chat apps, after checking the app's current size limit. Give the length, what the film is about, seconds per person, honest limits with timecodes, and what to check by ear and eye. Always include the stretches with possible speech.
