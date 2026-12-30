@@ -6,8 +6,9 @@ It is a skill for Claude. You point Claude at a folder of clips and photos from 
 trip. Claude looks at still frames from every clip, asks you who matters, plans a story, shows you the plan, and makes the
 film on your computer. Your original files are only read, never changed.
 
-This is an early release. An older version was used on one real event film, which took nine versions to get right. This
-version has been tested on made-up clips and a few real ones, not yet on a full real film. Expect rough edges.
+This is an early release. Older versions were used on two real films, which took nine and twelve versions to get right. This
+version fixes what went wrong there. It was tested on made-up clips and on the second film's own footage, but no new film has
+been made with it yet. Expect rough edges.
 
 ## Who it is for
 
@@ -56,7 +57,7 @@ A shortened, made-up example:
 - It is made for films of about one to five minutes.
 - Claude has to stay open and your computer awake while it works.
 - Face detection misses faces that are small, turned away or in the dark.
-- Faces were tested on ten made-up skin tones, from very light to very dark, and on clips from one real event. That is not
+- Faces were tested on ten made-up skin tones, from very light to very dark, and on footage from two real trips. That is not
   every person in every light. Check the faces in your own film.
 - Voices and play are found by measuring the sound. It can miss a quiet voice, or take wind for play.
 - The repeat check can miss the same moment filmed from a very different side.
