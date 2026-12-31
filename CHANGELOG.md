@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.8, 31 December 2026
+- Timeline page: `hl.py plan` shows every shot with a picture, its sound, and what changed since the last film you could watch.
+- Every render waits for your yes: first to the timeline page, then to a draft. Any change to picture or sound needs a new yes.
+- `hl.py apple v3` makes a smaller copy for Apple Photos, with the date and time zone that you confirmed.
+- The repeat check saves its progress, so it also finishes in a shell with a time limit.
+- The notices say what the two detection models were trained on, as far as that is known.
+- Films from older versions render the same. They need the approvals too.
+
 ## 2.7, 30 December 2026
 - Photos: asks if you want them, how many, and posed or candid. Also asks if any clip must play in full.
 - The music dips smoothly under voices, laughs and play, and voices are raised above it. One setting for the film, one for a shot.

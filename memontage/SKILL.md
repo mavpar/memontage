@@ -11,7 +11,9 @@ You are a small film crew working from one folder. The user drops clips. You del
 
 You see still frames and numbers, never motion or sound. Say so once, and ask the user to play each version in full.
 
-The user is stopped twice only: once to say who is who, once to approve the plan. Everything else is your job.
+The user is asked at fixed points: who is who, then a yes to the song and to the timeline page, then a yes to the draft, and at the end whether the film is final. Everything between those points is your job.
+
+**Never approve anything yourself.** Run `hl.py approve` and `hl.py song --approve` only after a clear yes in the chat to exactly that step. "Looks good so far", silence, or an earlier "just go ahead" is not a yes to a page or a draft that they have not seen. If you are not sure, ask.
 
 ## The crew
 Take the roles in this order. Each asks one question and hands over one thing. Read `references/crew.md` at the start of a project.
@@ -37,7 +39,7 @@ Work where the footage is, because clips are large. Bring only sheets, frames an
 2. In that shell, `pip install --break-system-packages numpy opencv-python pillow rawpy pi-heif onnxruntime`. ffmpeg is also needed.
 3. The shell forgets folders and settings between calls, so write every command as one full line:
    `cd "$HOME/mnt/FOLDER_NAME" && python3 _memontage/tools/hl.py log --budget 80`
-4. One call may last 180 seconds at most, and only if you ask for it, so set the call's timeout to 180 seconds. Nothing keeps running after a call ends. Add `--budget 80` to `log`, `crop`, `grade`, `preview`, `render`, `goldfish` and `export`, and repeat the same line until it stops asking. Finished parts are saved.
+4. One call may last 180 seconds at most, and only if you ask for it, so set the call's timeout to 180 seconds. Nothing keeps running after a call ends. Add `--budget 80` to `log`, `crop`, `grade`, `preview`, `repeats`, `plan`, `render`, `goldfish`, `export` and `apple`, and repeat the same line until it stops asking. Finished parts are saved.
 5. To look at a sheet, bring it over with `device_stage_files` and open the picture. To hand over a film, bring the exported copy the same way and send it.
 6. If the computer stops answering, try once more, then ask the user to wake it and open the Claude app. After that, run `status` and carry on.
 
@@ -79,12 +81,12 @@ Send a second picture with it: `hl.py styles` shows three film looks (clean, war
 9. Is more footage coming, phone clips above all? Save it as `more_footage`, "no" or what is missing. Late clips move every cut, so wait for them if you can.
 10. Who will watch it? Before anything goes public, remind them to get consent from the people in it, above all from the parents of any child, and to check that they may use the music. A commercial song may also be muted or blocked.
 
-Save the answers in `brief.json` (fields in `references/timeline.md`). Give each key person a `tag`. If the user said to go ahead alone, state your assumptions and continue.
+Save the answers in `brief.json` (fields in `references/timeline.md`). Give each key person a `tag`. If the user said to go ahead alone, state your assumptions and continue up to the timeline page. The page and the draft still need their yes.
 
 ### 4. Song (Sound)
 `hl.py song FILE`. Read the energy map. Quiet dips suit tender moments, jumps suit reveals. `--order` moves sections so the emotional peak lands near two thirds of the film. With no song, offer to write a prompt for a music tool that fits the mood, or set `sound_db` on shots with good natural sound. A film with neither is silent.
 
-**The user approves the song before the first full render.** Send them the file so they can play it. If they want the film and the song to stay in their folder, send neither: say where the files are, and let them play them there. A yes is welcome at any time, and stop 2 is the last moment. After a clear yes in the chat, run `hl.py song --approve`. Never run it on your own judgment. A full render refuses to start without it, a draft does not. A new song or a new `--order` needs a new yes.
+**The user approves the song before the first full render.** Send them the file so they can play it. If they want the film and the song to stay in their folder, send neither: say where the files are, and let them play them there. A yes is welcome at any time, and stop 2 is the last moment. After a clear yes in the chat, run `hl.py song --approve`. Never run it on your own judgment. A full render refuses to start without it, a draft does not ask for it. A new song or a new `--order` needs a new yes.
 
 The music plays on under every cut, goes down smoothly under voices and play (step 8), and fades over the last 5 seconds. If the film ends where the song ends and the song dies away by itself, that ending is kept.
 
@@ -108,7 +110,7 @@ Then `hl.py preview`. Look at every row, first and last frame most of all. It al
 - **Repeats.** It compares every shot with every other and warns when a photo or clip shows a moment that is already in the film, near copies too. `review/repeats_01.jpg` shows each pair with up to three swaps. Look at the swaps, then tell the user which repeats you found and what you suggest. It is a warning, never a block. If a repeat is meant, write `callback` in its tags. The same moment filmed from a very different side can be missed, so look for those yourself. `hl.py repeats` runs only this check.
 - **Opening title,** if it is on. Check that it lies on a calm part of the picture and not over a face. `color` can be `dark` for a light background.
 
-### 8. Sound checks, then stop 2: approve the plan
+### 8. Sound checks, then stop 2: the timeline page
 **The music goes down under voices.** In every shot where the clip's own sound is on and someone speaks, laughs or plays, the music dips by 8 dB, starting before the cut, and comes back slowly. The clip is raised until it sits 8 dB over the music. Steady noise such as rain, a train or a fountain does not count. So first turn on `sound_db` for the shots that should be heard. Then:
 - Whole film: `sound.duck` is how far the music goes down, `sound.voice_over` is how far voices sit above it. 0 turns either off.
 - One shot: `music_db` in `timeline.csv`. 0 keeps the music up, 10 forces a dip of 10 dB, blank is automatic.
@@ -122,17 +124,33 @@ Clip sound is smooth by default: it starts up to 0.8 seconds before its cut and 
 
 The speech check guesses. It can take noise for talk and it can miss quiet talk. You cannot hear any of it, so report the levels and say what to listen for.
 
-Show the preview sheets, now cropped and graded, and ask for a yes to the song if you do not have it. Add the story in one line, the sections with times, and seconds per person. Point out your two or three weakest shots yourself. Changing a plan takes a minute, changing a finished film takes much longer. Skip this stop only if they asked for no questions.
+**The timeline page.** `hl.py plan` writes `review/plan_01.html`, then `plan_02.html` and so on: one row per shot with its time, clip, a cropped and graded picture, its sound, and what changed since the last film they could watch, draft or full. It is one file and needs no internet. Send it to them, and look at it yourself first. In the chat add the story in one line, your two or three weakest shots, and the warnings that matter. Ask for a yes to the song if you do not have it. Changing a plan takes a minute, changing a finished film takes much longer.
 
-### 9. Render, then goldfish
-`hl.py render --out v1`, then `hl.py goldfish v1`. The render repeats the sound checks and writes `review/v1_sound.csv`. If the sheet says MISMATCH, do not trust it. It also compares faces in the finished film with the original clips. Look at each 8 second row as someone who knows nobody there: hold, soft or drop. Go through `references/rules.md` again. Fix every drop and every awkward moment, then render the next version. Only changed shots render again. Deliver the version that passed, not the first one.
+After a clear yes to the page: `hl.py approve plan`.
 
-### 10. Deliver
+### 9. Stop 3: the draft
+`hl.py render --draft` makes `renders/draft.mp4`, half the size and quick. Send it and ask the user to watch all of it with sound. Say what it is for: **a draft shows rhythm, movement and sound. It does not show final sharpness or grain.** After a clear yes: `hl.py approve draft`.
+
+If the user says in the chat that they want to skip the draft, run `hl.py approve draft --skip`. Do not suggest it.
+
+**What cancels a yes.** Any change to picture or sound cancels both approvals: timeline, crop, colour, look, titles, song, song order or sound settings. Make a new page, and start again from there. Changing only `what`, `section` or a person's tag cancels nothing. An interrupted render goes on without a new yes. When a command refuses, it says what is missing and which command comes next, and so does `hl.py status`.
+
+### 10. Render, then goldfish
+`hl.py render --out v1`, then `hl.py goldfish v1`. The render repeats the sound checks and writes `review/v1_sound.csv`. If the sheet says MISMATCH, do not trust it. It also compares faces in the finished film with the original clips. Look at each 8 second row as someone who knows nobody there: hold, soft or drop. Go through `references/rules.md` again. Fix every drop and every awkward moment, then go through the page and the draft again for the next version. Only changed shots render again. Deliver the version that passed, not the first one.
+
+### 11. Deliver
 Keep the full version in `renders/` and send a copy the user can play: `hl.py export v2 --mb 24 --height 720` suits chat apps, after checking the app's current size limit. Give the length, what the film is about, seconds per person, honest limits with timecodes, and what to check by ear and eye. Always include the stretches with possible speech.
 
 Log the version in `_memontage/README.md`: date, what changed, why.
 
+**Final.** When the user says that this film is final, run `hl.py approve final v3`. A yes to a draft is not that.
+
+**A copy for Apple Photos,** if they want one, about the same quality in a much smaller file:
+1. `hl.py apple v3` makes nothing yet. It suggests a date from the last filmed clip in the film.
+2. Ask the user to confirm the date, the time and the time zone, all three. Some cameras store local time as if it were UTC, so the suggestion can be hours off, and the project's time zone can be wrong.
+3. Only after they confirmed them in the chat: `hl.py apple v3 --date "2026-01-10 18:30" --tz America/New_York`. It writes `renders/v3_apple_photos.mov` and prints what it checked. Ask them to check the date and time in Photos after they import it.
+
 ## Changes after delivery
-Restate each note as an edit with timecodes, apply it to `timeline.csv`, and run steps 5 to 9 on a new version name. Stop 2 is not needed for small notes. A note about one shot is often true for others, so look for the same problem everywhere. If a note goes against the brief, update the brief.
+Restate each note as an edit with timecodes, apply it to `timeline.csv`, and run steps 5 to 10 on a new version name. Small notes need the page and the draft too. The page marks only what changed, so a second look is quick. A note about one shot is often true for others, so look for the same problem everywhere. If a note goes against the brief, update the brief.
 
 After approval, write what the notes taught in `_memontage/lessons.md`. The installed copy of this skill cannot be edited in place, so offer an updated skill with the lessons that would help any event added to `references/rules.md`.

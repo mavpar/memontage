@@ -26,8 +26,11 @@ It is not a video editor with buttons, and it does not make videos without foota
 4. **Crops and grades** each shot. It is built to never make a face lighter than it was filmed, and it checks every face
    it can find.
 5. **Mixes** your song with real sound from the clips. The music goes down smoothly under voices, laughs and play.
-6. **Shows you the plan** before the first full render, and warns about repeated moments and heads that are cut.
-7. **Renders and reviews** the film, then makes a smaller copy for sharing.
+6. **Shows you the plan** as a page with a picture of every shot and what changed since the last version. It warns about
+   repeated moments and heads that are cut.
+7. **Makes a small draft** after your yes to the page, so you can judge rhythm, movement and sound.
+8. **Renders and reviews** the full film after your yes to the draft, then makes a smaller copy for sharing, or one for Apple
+   Photos with the right date.
 
 You bring the song. Memontage does not include or make music.
 
@@ -42,10 +45,18 @@ A shortened, made-up example:
 >
 > **You:** Green jacket is the graduate, about half of the film. Look 2. Happy music, use the song in the folder.
 >
-> **Claude:** Here is the plan, with every shot cropped and graded. My two weakest shots are at 0:48 and 1:32. Can I use this
-> song, and is the plan fine?
+> **Claude:** Here is the timeline page, with every shot cropped and graded. My two weakest shots are at 0:48 and 1:32. Can I
+> use this song, and is the plan fine?
 >
-> **You:** Yes, but drop 1:32.
+> **You:** The song is fine. Drop 1:32.
+>
+> **Claude:** Done. The new page marks what changed. Is this one a yes?
+>
+> **You:** Yes.
+>
+> **Claude:** Here is a small draft. Please watch all of it with sound. It is not as sharp as the full film will be.
+>
+> **You:** Good, make the film.
 >
 > **Claude:** Version 1 is ready, 2 minutes 40. I can't hear it or see it move, so please play it in full. Listen at 0:21,
 > where a voice may be cut short.
@@ -98,7 +109,7 @@ Connect your folder and say:
 
 > Use Memontage to make a highlight film from this folder.
 
-Claude stops to ask you things, then again before the first full render. After that, give notes in plain words, such as
+Claude stops to ask you things, then for your yes to the timeline page, and again for your yes to the draft. After that, give notes in plain words, such as
 "more of the host" or "the cake shot is too long". Every version gets a new name, so nothing is lost.
 
 Memontage adds one folder to the root of your videos folder, and everything it makes stays in there:
@@ -107,12 +118,12 @@ Memontage adds one folder to the root of your videos folder, and everything it m
 |---|---|
 | `_memontage/tools/` | The Memontage scripts, installed for this film |
 | `_memontage/renders/` | The finished films |
-| `_memontage/log/`, `review/`, `grade/` | Contact sheets, checks and colour |
-| `_memontage/timeline.csv`, `brief.json` | The plan and your choices |
+| `_memontage/log/`, `review/`, `grade/` | Contact sheets, the timeline pages, checks and colour |
+| `_memontage/timeline.csv`, `brief.json`, `approvals.json` | The plan, your choices, and what you said yes to |
 
 ## Try it without Claude and without your own footage
 
-This makes a 15 second film from test patterns, runs 32 checks on the way, and takes a few minutes. The film shows that
+This makes a 15 second film from test patterns, runs 82 checks on the way, and takes about five minutes. The film shows that
 everything works on your computer. It is not pretty, and there are no real people in it.
 
 ```
@@ -161,8 +172,9 @@ The project folder holds frames and names too. Do not upload `_memontage/` anywh
 Memontage is under the [Apache License 2.0](LICENSE). Copyright 2026 mavpar. You may use, change and share it, also
 in paid work, if you keep the license and notices. It comes with no warranty.
 
-Two small detection models made by others are included, both under the MIT License. See
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), also for the tools you install yourself.
+Two small detection models made by others are included, both under the MIT License. The face model was trained on photos
+whose own terms may not allow commercial use, so read [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before you sell
+something built on it. That file also covers the tools you install yourself.
 
 ## About this project
 

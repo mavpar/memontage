@@ -33,6 +33,19 @@ Timelines made before v2.3 have no `sound_lead` and `sound_tail`, and before v2.
 
 Times accept seconds or m:ss. If a spreadsheet app turns `00020` into `20`, the kit still finds the clip. Names shown with a folder, such as `A/CLIP1.mp4`, mean two cards held a file with the same name. Use the name exactly as `log/clips.csv` shows it.
 
+## What changes on the timeline page
+`hl.py plan` compares the plan with the last film that could be watched, draft or full. It finds a shot again by its `source` and `in`, not by its number.
+
+| Word | Meaning |
+|---|---|
+| New, Removed | The moment was not in that film, or is no longer in this one |
+| Moved | Its order changed. A shot that only starts earlier or later is not moved, that is noted in grey |
+| Trimmed | Longer, shorter, or another part of the same clip |
+| Reframed, Speed, Sound, Colour, Dissolve | That setting changed |
+
+# approvals.json
+Written by `hl.py approve` after the user's yes. Do not type it by hand. For every step it holds the time and a fingerprint of the plan. When the plan changes in picture or sound, the fingerprint no longer fits, and the yes no longer counts. `what`, `section` and `tags` are not part of it.
+
 # brief.json
 
 | Field | Meaning |

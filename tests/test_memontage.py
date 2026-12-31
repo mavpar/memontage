@@ -3,7 +3,7 @@
 """Runs Memontage from drop to export on made-up clips, then checks the colour and sound rules. Takes a few minutes.
 Usage: python3 tests/test_memontage.py [--keep]     --keep saves the sample film it makes in the current folder"""
 
-import json, os, shutil, subprocess, sys, tempfile
+import datetime, hashlib, json, os, re, shutil, subprocess, sys, tempfile
 
 try:
     import numpy as np
@@ -19,7 +19,7 @@ sys.dont_write_bytecode = True
 W = tempfile.mkdtemp(prefix='memontage_')
 E = os.path.join(W, 'event')
 os.environ['HL_CACHE'] = os.path.join(W, 'cache')
-bad = 0
+bad = done = 0
 
 
 def hl(*a):
@@ -30,10 +30,30 @@ def hl(*a):
 
 
 def ok(name, x, info=''):
-    global bad
+    global bad, done
     bad += not x
+    done += 1
     print('PASS' if x else 'FAIL', name, '' if x else str(info)[-600:])
 
+
+def draft_ok():  # page, yes, draft, yes. Every render needs them
+    out = ''
+    for c in (('plan',), ('approve', 'plan'), ('render', '--draft'), ('approve', 'draft')):
+        r, o = hl(*c)
+        out += o
+        if r:
+            break
+    return r, out
+
+
+def probe(f):
+    q = subprocess.run(
+        ['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', f], stdout=subprocess.PIPE
+    )
+    return json.loads(q.stdout)
+
+
+md5 = lambda f: hashlib.md5(open(f, 'rb').read()).hexdigest()
 
 try:
     subprocess.run(
@@ -70,8 +90,114 @@ try:
     hl('song', '--approve')
     r, o = hl('sound')
     ok('sound checks', r == 0 and '1. Abrupt endings' in o and 'NOT CHECKED' not in o, o)
+    # ---------- v2.8, the approvals ----------
+    PR = os.path.join(E, '_memontage')
+    r, o = hl('render', '--draft')
+    ok('a draft is refused before the timeline page', r != 0 and 'hl.py plan' in o, o)
+    r, o = hl('approve', 'plan')
+    ok('approve plan is refused without a page', r != 0 and 'no timeline page' in o, o)
+    r, o = hl('plan')
+    pg = os.path.join(PR, 'review', 'plan_01.html')
+    h = open(pg, encoding='utf-8').read() if os.path.exists(pg) else ''
+    ok(
+        'the first page holds a picture of every shot, needs no internet, and says first version once',
+        r == 0
+        and h.count('src="data:image/jpeg;base64,') == 5
+        and not re.search(r'(src|href)="?http|url\(', h)
+        and h.lower().count('first version') == 1
+        and '<b>New</b>' not in h,
+        o,
+    )
+    r, o = hl('render', '--draft')
+    ok('a page alone is not a yes', r != 0 and 'approve plan' in o, o)
+    r, o = hl('approve', 'plan')
+    ok('approve plan', r == 0 and 'render --draft' in o, o)
     r, o = hl('render', '--out', 'v1')
-    ok('render', r == 0 and 'Done:' in o, o)
+    ok('a full render is refused without a draft', r != 0 and 'render --draft' in o, o)
+    r, o = hl('approve', 'draft')
+    ok('approve draft is refused without a draft', r != 0 and 'no draft' in o, o)
+    r, o = hl('render', '--draft')
+    ok(
+        'a draft is made after one yes, and keeps its plan',
+        r == 0 and os.path.exists(f'{PR}/versions/draft/plan.json'),
+        o,
+    )
+    r, o = hl('render', '--out', 'v1')
+    ok('a draft alone is not a yes', r != 0 and 'approve draft' in o, o)
+    r, o = hl('status')
+    ok('status says what is missing', 'yes to the draft' in o and 'Next: hl.py approve draft' in o, o)
+    r, o = hl('approve', 'draft')
+    ok('approve draft', r == 0 and 'render --out' in o, o)
+    r, o = hl('render', '--out', 'draft')
+    ok('a full film cannot be called draft', r != 0 and 'kept for drafts' in o, o)
+    tl, bf = os.path.join(PR, 'timeline.csv'), os.path.join(PR, 'brief.json')
+    was = {f: open(f).read() for f in (tl, bf)}
+    sj, oj, mj = (
+        os.path.join(PR, *q) for q in (('music', 'song.json'), ('grade', 'overrides.json'), ('approvals.json',))
+    )
+    asked = open(mj).read()
+
+    def cancels(edit):  # after this edit both approvals must be gone. Then everything is put back
+        kept = {f: open(f, 'rb').read() if os.path.exists(f) else None for f in (tl, bf, sj, oj)}
+        tune = open(os.path.join(E, 'tune.mp3'), 'rb').read()
+        edit()
+        o1, o2 = hl('render', '--draft'), hl('render', '--out', 'vx')
+        for f, q in kept.items():
+            open(f, 'wb').write(q) if q is not None else os.path.exists(f) and os.remove(f)
+        open(os.path.join(E, 'tune.mp3'), 'wb').write(tune)
+        return all(q[0] != 0 and 'the plan has changed since' in q[1] for q in (o1, o2)), o1[1] + o2[1]
+
+    def cell(a, b):
+        return lambda: open(tl, 'w').write(was[tl].replace(a, b, 1))
+
+    def setting(k, **v):
+        def go():
+            q = json.loads(was[bf])
+            q[k] = {**q[k], **v} if isinstance(q[k], dict) else v['to']
+            json.dump(q, open(bf, 'w'))
+
+        return go
+
+    for name, edit in (
+        ('a shorter shot', cell('A,3,', 'A,2.5,')),
+        ('another crop', cell('CLIP_03,1,1,1.2', 'CLIP_03,1,1,1.3')),
+        ('another sound level', cell('-8,,,HERO', '-9,,,HERO')),
+        ('another colour', lambda: hl('grade', '--set', 'CLIP_01@1', 'exp=0.8')),
+        ('another look', lambda: hl('styles', '--set', 'warmth=-.4')),
+        ('another closing title', setting('title_card', lines=['', 'Another title'])),
+        ('an opening title', setting('opening_title', on=True, lines=['Hello'])),
+        ('other sound settings', setting('sound', duck=5)),
+        ('another film size', setting('size', to=[1280, 720])),
+        ('another song level', setting('song_loudness', to=-18)),
+        ('another song order', lambda: (hl('song', 'tune.mp3', '--order', '10-20,0-10'), hl('song', '--approve'))),
+        (
+            'another song under the same name',
+            lambda: (
+                shutil.copy(os.path.join(E, 'CLIP_02.mp4'), os.path.join(E, 'tune.mp3')),
+                hl('song', '--approve'),
+            ),
+        ),
+    ):
+        ok('both approvals are cancelled by ' + name, *cancels(edit))
+    open(tl, 'w').write(was[tl].replace(',one', ',other words').replace('HERO,three', 'FRIEND,three'))
+    os.utime(os.path.join(E, 'tune.mp3'))
+    os.utime(os.path.join(E, 'CLIP_01.mp4'))
+    os.rename(E, E + '_moved')
+    os.rename(E + '_moved', E)
+    r, o = hl('status')
+    ok(
+        'other words, another tag and new file times cancel nothing',
+        'Next: hl.py render --out' in o and open(mj).read() == asked,
+        o,
+    )
+    r, o = hl('render', '--out', 'v1', '--budget', '0.01', '--jobs', '1')
+    ok('a render that runs out of time stops', r == 0 and 'Run the same command again' in o and 'Done' not in o, o)
+    for _ in range(12):  # small steps, as in a shell with a time limit
+        r, o = hl('render', '--out', 'v1', '--budget', '8')
+        if r or 'Done:' in o:
+            break
+    ok('it goes on without a new yes', r == 0 and 'Done:' in o and open(mj).read() == asked, o)
+    open(tl, 'w').write(was[tl])
     r, o = hl('goldfish', 'v1')
     ok('review sheet holds every second', 'Pictures on the sheets: 15 of 15' in o and 'MISMATCH' not in o, o)
     r, o = hl('export', 'v1', '--mb', '8', '--height', '480')
@@ -203,12 +329,12 @@ try:
     )
     b['opening_title'].update(on=True, lines=['Sample opening', 'January 2026'], seconds=3)
     json.dump(b, open(bf, 'w'))
-    r, o = hl('render', '--draft', '--out', 'x')
+    r, o = draft_ok()
     d_ = os.path.join(E, '_memontage', 'renders', 'draft.mp4')
     shutil.copy(d_, os.path.join(W, 'on.mp4'))
     b['opening_title']['on'] = False
     json.dump(b, open(bf, 'w'))
-    r2, o2 = hl('render', '--draft', '--out', 'x')
+    r2, o2 = draft_ok()
 
     def frame(p, s):
         q = subprocess.run(
@@ -240,7 +366,156 @@ try:
         r + r2 == 0 and D[0] > 60 and D[1] > 60 and D[2] < 25,
         (D, o[-300:], o2[-300:]),
     )
+    # ---------- v2.8, what changed ----------
+    b.update(photos={'use': 'yes', 'about': 1, 'kind': ''})
+    b['title_card']['lines'] = []
+    json.dump(b, open(bf, 'w'))
+    base = [
+        '0,CLIP_01,0,1,1,,,,,,,,,,one',
+        '2,CLIP_02,0,1,1,,,,,,,,,,two',
+        '4,CLIP_03,0,1,1,,,,,,,,,,three',
+        '6,CLIP_04,0,1,1,,,,,,,,,,four',
+        '8,CLIP_01,4,1,1,,,,,,,,,,five',
+        '10,CLIP_02,4,1,1,,,,,,,,,,six',
+        '12,PHOTO_01,,,1,,,,,,,,,,seven',
+        '14,CLIP_03,4,1,1,,,,,,,,,,eight',
+    ]
+    put = lambda L, end: open(tl, 'w').write(H7 + ''.join('A,' + x + '\n' for x in L) + f',{end},END,,,,,,,,,,,,,\n')
+    put(base, 16)
+    hl('grade')
+    r, o = draft_ok()
+    ok('a second draft', r == 0, o)
+    put(
+        [
+            '0,CLIP_01,0,1,1,,,,,,,,,,one',
+            '1.5,CLIP_03,0,1,1.2,,,,,,,,,,three',
+            '3.5,CLIP_04,0,1,1,,,,,-10,,,,,four',
+            '5.5,CLIP_02,0,1,1,,,,,,,,,,two',
+            '7.5,CLIP_01,4,1,1,,,,,,,,,,five',
+            '9.5,CLIP_02,4,1,1,,,,,,,,,,six & <last>',
+            '11.5,CLIP_04,5,1,1,,,,,,,,,,nine',
+            '13.5,CLIP_03,4,.5,1,,,,.5,,,,,,eight',
+        ],
+        15.5,
+    )
+    b['title_card']['lines'] = ['', 'The end']
+    json.dump(b, open(bf, 'w'))
+    hl('grade')
+    hl('grade', '--set', 'CLIP_01@4', 'exp=0.8')
+    r, o = hl('plan')
+    h = open(HL.Proj(E).p('review', HL.pages(HL.Proj(E))[0]), encoding='utf-8').read()
+    Rw = re.findall(r'<tr class="(changed|same)">(.*?)</tr>', h, re.S)
+    seen = [(c, re.findall(r'<b>([A-Z][a-z ]+)</b>', x.split('class="what')[1])) for c, x in Rw]
+    want = [['Trimmed'], ['Reframed'], ['Sound'], ['Moved'], ['Colour'], [], ['New'], ['Speed', 'Dissolve']]
+    ok('the page names every kind of change', [x for _, x in seen] == want, (seen, o))
+    ok(
+        'a shot that only starts earlier is not marked as moved',
+        len(Rw) == 8 and Rw[5][0] == 'same' and 'Starts 0.5s earlier' in Rw[5][1],
+        Rw[5][1][-300:] if len(Rw) > 5 else o,
+    )
+    ok('the removed photo is listed at the end', 'PHOTO_01' in h.split('Removed shots')[-1] and 'Removed shots' in h, o)
+    ok('a change for the whole film is at the top', 'Closing title: added' in h.split('<h2>Shots')[0], o)
+    ok('text from the timeline cannot break the page', 'six &amp; &lt;last&gt;' in h, o)
+    was2 = open(tl).read()
+    r, o = hl('approve', 'draft', '--skip')
+    r2, o2 = hl('approve', 'plan')
+    A2 = json.load(open(mj))
+    ok('a skipped draft is allowed and written down', r + r2 == 0 and A2['draft'].get('skipped') is True, o + o2)
+    r, o = hl('render', '--out', 'v2')
+    ok('a full render works after a skipped draft', r == 0 and 'Done:' in o, o)
+    open(tl, 'w').write(was2.replace('5.5,CLIP_02', '5,CLIP_02'))
+    r, o = hl('render', '--out', 'v3')
+    ok('a change cancels a skipped draft too', r != 0 and 'the plan has changed since' in o, o)
+    open(tl, 'w').write(was2)
+    # ---------- v2.8, the copy for Apple Photos ----------
     film = os.path.join(E, '_memontage', 'renders', 'v1.mp4')
+    mov = film[:-4] + '_apple_photos.mov'
+    before = md5(film), os.stat(film).st_mtime_ns
+    day = ('--date', '2026-01-10 18:30', '--tz', 'America/New_York')
+    r, o = hl('apple', 'v1', *day)
+    ok('the Apple Photos copy is refused before the film is final', r != 0 and 'approve final v1' in o, o)
+    r, o = hl('approve', 'final', 'v9')
+    ok('a film that does not exist cannot be final', r != 0 and 'no full film called v9' in o, o)
+    r, o = hl('approve', 'final', 'draft')
+    r2, o2 = hl('approve', 'final', 'v1_480p_8mb')
+    ok('a draft or a smaller copy cannot be final', r != 0 and r2 != 0, o + o2)
+    r, o = hl('approve', 'final', 'v1')
+    ok('approve final', r == 0 and 'v1' in json.load(open(mj))['final'], o)
+    r, o = hl('apple', 'v1')
+    ok('without a date it only suggests one', 'Suggestion: 2026-01-10' in o and not os.path.exists(mov), o)
+    r, o = hl('apple', 'v1', *day[:2])
+    ok('without a time zone it is refused', r != 0 and 'time zone is missing' in o and not os.path.exists(mov), o)
+    r, o = hl('apple', 'v1', '--date', '2026-03-08 02:30', '--tz', 'America/New_York')
+    ok('a time that the clocks skipped is refused', r != 0 and 'does not exist' in o, o)
+    r, o = hl('apple', 'v1', '--budget', '0', *day)
+    ok('the copy waits when time runs out', r == 0 and 'Run the same command again' in o and not os.path.exists(mov), o)
+    r, o = hl('apple', 'v1', *day)
+    x, y = (probe(film), probe(mov)) if os.path.exists(mov) else ({}, {})
+    vid = lambda j: next(s for s in j['streams'] if s['codec_type'] == 'video')
+    ok(
+        'the copy has every frame, the same length and the right format',
+        r == 0
+        and vid(x)['nb_frames'] == vid(y)['nb_frames']
+        and abs(float(x['format']['duration']) - float(y['format']['duration'])) < 0.05
+        and (vid(y)['profile'], vid(y)['pix_fmt'], vid(y)['color_space']) == ('High', 'yuv420p', 'bt709'),
+        o,
+    )
+    tags = y['format']['tags'] if y else {}
+    utc = datetime.datetime(2026, 1, 10, 23, 30, tzinfo=datetime.timezone.utc).timestamp()
+    ok(
+        'the copy has both dates and the file date',
+        tags.get('creation_time', '')[:19] == '2026-01-10T23:30:00'
+        and tags.get('com.apple.quicktime.creationdate') == '2026-01-10T18:30:00-0500'
+        and os.path.getmtime(mov) == utc,
+        tags,
+    )
+    ok(
+        'the dates are where Apple software looks for them',
+        y
+        and re.search(
+            rb'moov.*meta.{4}hdlr.{8}mdta.*com\.apple\.quicktime\.creationdate', open(mov, 'rb').read(), re.S
+        ),
+    )
+    ok('the film itself did not change', before == (md5(film), os.stat(film).st_mtime_ns))
+    r, o = hl('apple', 'v1', *day)
+    ok('the copy is never overwritten', r != 0 and 'never overwritten' in o, o)
+    # ---------- the repository itself ----------
+    sums = {
+        'face_model.onnx': '8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4',
+        'speech_model.onnx': '59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b',
+    }
+    got = {f: hashlib.sha256(open(os.path.join(S, f), 'rb').read()).hexdigest() for f in sums}
+    ok('both models are the published files', got == sums, got)
+    q = subprocess.run(
+        ['git', '-C', ROOT, 'ls-files', '-co', '--exclude-standard'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    files = q.stdout.decode().split('\n')[:-1]
+    if q.returncode:  # a download without git
+        out_ = {'.git', '.venv', 'dist', '__pycache__', 'sample_event'}
+        files = [
+            os.path.relpath(os.path.join(d, f), ROOT)
+            for d, ds, fs in os.walk(ROOT)
+            for f in fs
+            if not out_ & set(os.path.relpath(os.path.join(d, f), ROOT).split(os.sep))
+            and f != 'memontage_sample_film.mp4'
+        ]
+    mail = re.compile(rb'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}')
+    allowed = set(mail.findall(open(os.path.join(S, 'face_model_LICENSE.txt'), 'rb').read()))
+    home = re.compile(rb'(/Users/|/home/|[A-Za-z]:\\+Users\\+)[A-Za-z0-9._-]+')
+    found = []
+    for f in files:
+        if not os.path.exists(os.path.join(ROOT, f)):
+            continue
+        t_ = open(os.path.join(ROOT, f), 'rb').read()
+        if os.path.splitext(f)[1].lower() in HL.VID | HL.IMG | HL.RAW | HL.AUD | {'.gif'}:
+            found.append((f, 'media'))
+        found += [(f, m.group()) for m in home.finditer(t_)]
+        found += [(f, m) for m in mail.findall(t_) if m not in allowed]
+    ok(
+        'the repository holds no home folder, no media and no other email address',
+        len(files) > 15 and len(allowed) == 1 and not found,
+        found or files,
+    )
     OLD, NEW = os.path.join(E, '_highlight'), os.path.join(E, '_memontage')
     ok(
         'the project is in _memontage, in the root of the videos folder',
@@ -257,5 +532,5 @@ try:
         print('Sample film:', shutil.copy(film, 'memontage_sample_film.mp4'))
 finally:
     shutil.rmtree(W, ignore_errors=True)
-print('All tests passed.' if not bad else f'{bad} tests failed.')
+print(f'All {done} tests passed.' if not bad else f'{bad} of {done} tests failed.')
 sys.exit(bool(bad))

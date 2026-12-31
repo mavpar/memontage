@@ -320,6 +320,25 @@ def abrupt(x, y, q):
     return None
 
 
+def heard(P, R, Q, down, tot):
+    """what is heard in every shot, for the timeline page. Times are film seconds"""
+    H = {}
+    by = {q['id']: q for q in Q}
+    for r in R:
+        q = by.get(r['id'])
+        hand = bool(str(r.get('music_db') or '').strip() and depth(P, r)[0])
+        front = q['front'] if q else 'by hand' if hand else ''
+        d = down[int(r['t0'] * SR) : int((r['t0'] + r['d']) * SR)]
+        # the music is still low between two voices that share one dip
+        low = float(d.max() if front else np.median(d)) if len(d) and P.song() else 0.0
+        e = dict(id=r['id'], clip=bool(q), front=front, down=low, up=0.0, lead=0.0, after=0.0)
+        if q:
+            to = min(tot, q['t0'] + q['end'])
+            e.update({'lead': q['lead'], 'after': to - q['t0'] - q['d'], 'from': q['t0'] - q['lead'], 'to': to})
+        H[r['id']] = e
+    return H
+
+
 def report(P, R, name=None, mix=False):
     """builds the sound, runs the checks, writes review/NAME_sound.csv. Returns the finished sound when mix is set"""
     tot = sum(r['n'] for r in R) / float(P.fps)
@@ -343,6 +362,7 @@ def report(P, R, name=None, mix=False):
         if str(r.get('music_db') or '').strip() and not r.get('sound_db') and depth(P, r)[0]:
             spans.append([r['t0'], r['t0'] + r['d'], depth(P, r)[0]])
     down = dip(M, spans) if P.song() else np.zeros(len(M), 'f4')
+    P.heard = heard(P, R, Q, down, tot)
     F = []
     for q, x, y in X:
         if q['front'] and P.song():
@@ -356,6 +376,7 @@ def report(P, R, name=None, mix=False):
             if up:
                 x *= np.float32(10 ** (up / 20))
                 y *= np.float32(10 ** (up / 20))
+            P.heard[q['id']]['up'] = up
             F.append([q, float(down[a:b].max()) if b > a else 0.0, up, own + up - m])
         i = int(round((q['t0'] - q['lead']) * SR))
         j = max(0, i)

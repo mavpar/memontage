@@ -15,16 +15,21 @@
   hl.py sound                                    the sound checks and the music dip, no render
   hl.py preview                                  cropped and graded frames of every shot, moving photos, repeats, no render
   hl.py repeats                                  only the repeat check: moments that are in the film twice
-  hl.py render [--draft] [--out NAME]            build the film; only changed shots render again
+  hl.py plan                                     the timeline page: every shot with a picture, and what changed
+  hl.py approve plan | draft | final v3          only after the user has said yes. approve draft --skip if they skip it
+  hl.py render --draft                           a small, quick film. Needs approve plan
+  hl.py render --out NAME                        build the film. Needs approve plan and approve draft
   hl.py goldfish FILM                            fresh-eyes sheets, 8 seconds per row, plus technical checks
   hl.py export FILM --mb 24 --height 720         a copy that fits a size limit
+  hl.py apple v3 [--date "2026-01-10 18:30" --tz America/New_York]   a smaller copy for Apple Photos, with the right date
 
 Run inside the event folder or its _memontage folder, or add --project DIR. Long commands take --budget SECONDS and
 continue where they stopped when run again. Needs ffmpeg, numpy,
 opencv-python, pillow, rawpy, pi-heif, onnxruntime."""
 
-VERSION = '2.7'
-import argparse, csv, hashlib, json, multiprocessing, os, re, shutil, subprocess, sys, time, threading
+VERSION = '2.8'
+import argparse, contextlib, copy, csv, datetime, hashlib, html, io, json, multiprocessing, os, re, shutil, subprocess, sys
+import base64, struct, threading, time
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, wait, FIRST_COMPLETED
 from fractions import Fraction
 
@@ -145,21 +150,23 @@ class Proj:
         if s.cfg is None:
             die('no project.json in ' + s.d + '. Run "hl.py new DROP" first, or add --project DIR.')
         zone(s.cfg.get('tz'))
-        s.raw = jload(s.p('brief.json'), {})
-        s.brief = {**BRIEF, **s.raw}
-        s.look = {**BRIEF['look'], **s.brief.get('look', {})}
-        # projects from before v2.7 have no duck and no voice_over, so their music stays at one level
-        s.snd = {**BRIEF['sound'], 'duck': 0, 'voice_over': 0, **s.raw.get('sound', {})}
-        s.W, s.H = s.brief['size']
-        s.v2 = s.cfg.get('color') == 2
-        s.flook = {**BRIEF['film_look'], **s.brief.get('film_look', {})}
-        # projects from before v2.4 keep their colour until grade --redo
-        s.fps = Fraction(s.brief['fps'])
+        s.v2 = s.cfg.get('color') == 2  # projects from before v2.4 keep their colour until grade --redo
+        s.use(jload(s.p('brief.json'), {}))
         s.media = jload(s.p('log', 'media.json'), {})
         s.cache = os.path.join(
             os.environ.get('HL_CACHE') or os.path.join(os.path.expanduser('~'), '.cache', 'highlight'), s.cfg['id']
         )
         os.makedirs(s.cache, exist_ok=True)  # one cache per project: cameras reuse file names
+
+    def use(s, raw):  # the settings of the film, from brief.json or from the copy saved with an older version
+        s.raw = raw
+        s.brief = {**BRIEF, **s.raw}
+        s.look = {**BRIEF['look'], **s.brief.get('look', {})}
+        # projects from before v2.7 have no duck and no voice_over, so their music stays at one level
+        s.snd = {**BRIEF['sound'], 'duck': 0, 'voice_over': 0, **s.raw.get('sound', {})}
+        s.W, s.H = s.brief['size']
+        s.flook = {**BRIEF['film_look'], **s.brief.get('film_look', {})}
+        s.fps = Fraction(s.brief['fps'])
 
     def p(s, *a):
         q = os.path.join(s.d, *a)
@@ -1068,6 +1075,7 @@ def cmd_song(a):
         )
         or P.path(P.src(a.file))
     )
+    named = os.path.basename(f)
     sr = 22050
     g = lambda q: np.frombuffer(
         run(['ffmpeg', '-v', 'quiet', '-i', q, '-ac', '1', '-ar', str(sr), '-f', 'f32le', '-']).stdout, np.float32
@@ -1164,6 +1172,8 @@ def cmd_song(a):
     jsave(
         dict(
             file=os.path.relpath(f, P.d),
+            name=named,
+            order=a.order or '',
             seconds=round(d, 2),
             bpm=round(60 / float(np.median(np.diff(b))), 1),
             lufs=lufs,
@@ -1405,9 +1415,8 @@ def in_full(P, R):  # clips the user wants to see from start to end, and what is
     return full, warn
 
 
-def cmd_check(a):
-    P = Proj(a.project)
-    R = timeline(P)
+def checks(P, R):  # what must be fixed, what to look at, what to say, and seconds and shots per person
+    say = []
     bad = []
     warn = []
     A = P.W / P.H
@@ -1480,7 +1489,7 @@ def cmd_check(a):
             )
     v = [r for r in R if r['m']['kind'] == 'video']
     st = [r for r in R if r['m']['kind'] == 'still']
-    print(
+    say.append(
         f"{len(R)} shots, {mmss(T)}, average {T/len(R):.1f}s. Video {sum(r['d'] for r in v):.0f}s, photos {sum(r['d'] for r in st):.0f}s ({100*sum(r['d'] for r in st)/T:.0f}%)."
     )
     S = jload(P.p('music', 'song.json'))
@@ -1516,9 +1525,9 @@ def cmd_check(a):
                 tags[t][1] += 1
     want = {p['tag']: p.get('want', '') for p in P.brief['people'] if p.get('tag')}
     goal = {p['tag']: asked(p, T) for p in P.brief['people'] if p.get('tag')}
-    print('Seconds per person (a shot with two people counts for both):')
+    say.append('Seconds per person (a shot with two people counts for both):')
     for t, (s, n) in sorted(tags.items(), key=lambda x: -x[1][0]):
-        print(
+        say.append(
             f"   {t:<12} {s:5.1f}s ({100*s/T:.0f}%) in {n} shots"
             + (f"  (brief: {goal[t]:.0f}s)" if goal.get(t) else f"  (brief: {want[t]})" if want.get(t) else '')
         )
@@ -1551,7 +1560,7 @@ def cmd_check(a):
         elif wants(P) == 'yes' and ph.get('about') and abs(n - float(ph['about'])) > max(2, 0.25 * float(ph['about'])):
             warn.append(f"the film has {n} photos, the user asked for about {ph['about']}")
         if n and ph.get('kind'):
-            print(f"Photos asked for: {ph['kind']}. Confirm by eye.")
+            say.append(f"Photos asked for: {ph['kind']}. Confirm by eye.")
         if P.brief.get('play_in_full') is None and v:
             warn.append('the user was not asked if any clip must play in full')
     o = P.brief.get('opening_title') or {}
@@ -1570,7 +1579,15 @@ def cmd_check(a):
             warn.append(f'nobody tagged {t} appears in the film')
     for q, l in (('must_have', 'Must be in the film, confirm by eye'), ('leave_out', 'Must stay out, confirm by eye')):
         if P.brief.get(q):
-            print(l + ':', '; '.join(P.brief[q]))
+            say.append(l + ': ' + '; '.join(P.brief[q]))
+    return bad, warn, say, tags
+
+
+def cmd_check(a):
+    P = Proj(a.project)
+    bad, warn, say, _ = checks(P, timeline(P))
+    for x in say:
+        print(x)
     for x in bad:
         print('MUST FIX ', x)
     for x in warn:
@@ -1737,9 +1754,10 @@ def spread(ims):  # how wide the hue range of the faces is
     return float(np.median(H)) + 3 if H else None
 
 
-def grades(P, R):
-    G = jload(P.p('grade', 'measured.json'), {})
-    O = jload(P.p('grade', 'overrides.json'), {})
+def grades(P, R, d=None):  # d: the folder of a saved version
+    d = d or os.path.join(P.d, 'grade')
+    G = jload(os.path.join(d, 'measured.json'), {})
+    O = jload(os.path.join(d, 'overrides.json'), {})
     out = {}
     for r in R:
         k = key(r)
@@ -1991,6 +2009,7 @@ def cmd_styles(a):  # three looks on the user's own clips. The user picks, befor
 
 def cmd_preview(a):
     P = Proj(a.project)
+    t0 = time.time()
     R = timeline(P)
     g = grades(P, R)
     us = (0.03, 0.22, 0.41, 0.6, 0.79, 0.97)
@@ -2030,14 +2049,19 @@ def cmd_preview(a):
             print(f'look at   {k}: the opening title lies over a face. Change side or height in opening_title')
     moving(P, R, g, a)
     if not only:
+        a.budget = max(10, a.budget - (time.time() - t0))
         repeats(P, timeline(P), a)
 
 
-def with_title(v, op, t):  # a small preview picture with the title on it, and whether it covers a face
+def with_title(
+    v, op, t, al=None
+):  # a small picture with a title on it, and whether it covers a face. al: how visible it is
     im = cv2.imread(op[0], -1)
     k = cv2.resize(im, (v.shape[1], v.shape[0]), interpolation=cv2.INTER_AREA).astype('f4')
-    f = min(0.7, op[1] / 4)
-    al = k[:, :, 3:] / 255 * float(np.clip(min((t - 0.4) / f, (op[1] - t) / f), 0, 1))
+    if al is None:
+        f = min(0.7, op[1] / 4)
+        al = float(np.clip(min((t - 0.4) / f, (op[1] - t) / f), 0, 1))
+    al = k[:, :, 3:] / 255 * al
     h, w = v.shape[:2]
     ys, xs = np.where(k[:, :, 3] > 120)
     over = any(
@@ -2074,10 +2098,12 @@ def cut_faces(r, im, u, A):  # clear faces that the edge of the frame cuts, or w
     return out
 
 
-def moving(P, R, g, a):  # every photo moves, at least by a slow zoom. Its first and last frame, exactly as in the film
+def moving(
+    P, R, g, a, say=print
+):  # every photo moves, at least by a slow zoom. Its first and last frame, as in the film. Returns the warnings
     S = [r for r in R if r['m']['kind'] == 'still']
     if not S:
-        return
+        return []
     A = P.W / P.H
     I = grabs(P, [(r, u) for r in S for u in (0.0, 1.0)], a)
     C, W = [], []
@@ -2091,11 +2117,12 @@ def moving(P, R, g, a):  # every photo moves, at least by a slow zoom. Its first
             W += [f"{r['id']} {mmss(r['t0'])} {r['source']}: {x} in the {n} frame" for x in dict.fromkeys(q)]
     cw = 480 if A >= 1 else 270
     fs = tile(C, 4, cw, int(cw / A) + 3, P.p('review', 'photos_%02d.jpg'), 24)
-    print(f'\nMoving photos: first and last frame of {len(S)} photos, side by side')
-    print('\n'.join(fs))
+    say(f'\nMoving photos: first and last frame of {len(S)} photos, side by side')
+    say('\n'.join(fs))
     for w in W:
-        print('look at  ', w + '. Change cx, cy or zoom, or use fit=blur')
-    print('Only clear faces are checked. Look at small and turned heads, and at hats near the top, yourself.')
+        say('look at  ', w + '. Change cx, cy or zoom, or use fit=blur')
+    say('Only clear faces are checked. Look at small and turned heads, and at hats near the top, yourself.')
+    return W
 
 
 # ---------- repeats ----------
@@ -2165,26 +2192,41 @@ def same(x, y):  # why two moments are the same one, or ''. x and y: source, fro
     return why, best[3:]
 
 
-def repeats(P, R, a):  # warns, never blocks
+def repeats(P, R, a, say=print):  # warns, never blocks. Returns the warnings. Long, so it saves what it has compared
+    t0 = time.time()
     if not all(small(P, r['source'], r['tin'], r['tin'] + r['d'] * r['sp']) for r in R):
-        print('\nRepeats: NOT CHECKED, the log cache is gone. Run hl.py log again, then hl.py repeats')
-        return
+        say('\nRepeats: NOT CHECKED, the log cache is gone. Run hl.py log again, then hl.py repeats')
+        return ['repeated moments were not checked, the log cache is gone. Run hl.py log again']
     B = []
     for r in R:
         still_ = r['m']['kind'] == 'still'
         e = 0.0 if still_ else r['tin'] + r['d'] * r['sp']
         B.append((r['source'], r['tin'], e, r['m']['taken'], small(P, r['source'], r['tin'], e)))
-    print('\nRepeats: every shot compared with every other')
+    say('\nRepeats: every shot compared with every other')
+    f = os.path.join(P.cache, 'compared.json')
+    memo = jload(f, {})
+    sig = [hashlib.md5(repr((b[:4], P.media[b[0]]['size'])).encode()).hexdigest()[:12] for b in B]
+
+    def once(k, fn):  # every comparison is made once, and a call that runs out of time goes on from there
+        if k not in memo:
+            if time.time() - t0 > a.budget:
+                jsave(memo, f)
+                print('Comparing the shots for repeats is not finished. Run the same command again to continue.')
+                sys.exit()
+            memo[k] = fn()
+        return memo[k]
+
     known = lambda r: 'callback' in (r['tags'] + ' ' + r['what']).lower()
     hit = {}
     C = []
+    W = []
     for i, r in enumerate(R):
         if known(r):
             continue
         for j in range(i):
             if known(R[j]):
                 continue
-            why, pics = same(B[i], B[j])
+            why, pics = once(sig[i] + sig[j], lambda: same(B[i], B[j]))
             if why:
                 hit.setdefault(i, []).append((j, why, pics or (B[i][4][0], B[j][4][0])))
     taken = []
@@ -2192,30 +2234,36 @@ def repeats(P, R, a):  # warns, never blocks
         r = R[i]
         j, why, pics = min(L, key=lambda q: (q[1] != 'the same footage', q[1] != 'nearly the same picture', i - q[0]))
         also = [R[q[0]]['id'] for q in L if q[0] != j]
-        print(
-            f"look at   {r['id']} {mmss(r['t0'])} {r['source']} and {R[j]['id']} {mmss(R[j]['t0'])} {R[j]['source']}: {why}"
+        W.append(
+            f"{r['id']} {mmss(r['t0'])} {r['source']} and {R[j]['id']} {mmss(R[j]['t0'])} {R[j]['source']}: {why}"
             + (f". Also like {', '.join(also)}" if also else '')
         )
-        w = swap(P, R, B, i, taken)
+        say('look at  ', W[-1])
+        k = hashlib.md5(
+            repr((sorted(sig), sig[i], bool(r['tags']), wants(P), len(P.media), taken)).encode()
+        ).hexdigest()
+        w = [tuple(x) for x in once(k, lambda: swap(P, R, B, i, taken))]
         if w:
             taken += w
-            print('          swap for: ' + ', '.join(k if t is None else f'{k}@{t:g}' for k, t, _ in w))
+            say('          swap for: ' + ', '.join(k if t is None else f'{k}@{t:g}' for k, t, _ in w))
         else:
-            print('          no unused moment near it was found. Shorten it, or take it out')
+            say('          no unused moment near it was found. Shorten it, or take it out')
         C += [
             (cv2.imread(pics[0]), f"{r['id']} {r['source']}", True),
             (cv2.imread(pics[1]), f"{R[j]['id']} {R[j]['source']}", True),
         ]
         C += [(cv2.imread(f), 'swap: ' + (k if t is None else f'{k}@{t:g}'), False) for k, t, f in w]
         C += [(None, '', False)] * (-len(C) % 5)
+    jsave(memo, f)
     if not hit:
-        print('none found')
-        return
+        say('none found')
+        return []
     os.makedirs(P.p('review') + '/', exist_ok=True)
-    print('\n'.join(tile(C, 5, 320, 240, P.p('review', 'repeats_%02d.jpg'), 40)))
-    print(
+    say('\n'.join(tile(C, 5, 320, 240, P.p('review', 'repeats_%02d.jpg'), 40)))
+    say(
         'This is a warning. Keep a repeat that is meant, with "callback" in its tags. The swaps are chosen by time and faces, so look at them first.'
     )
+    return W
 
 
 def swap(P, R, B, i, taken, kind=None):  # up to three unused moments near this one that look like nothing in the film
@@ -2268,6 +2316,585 @@ def swap(P, R, B, i, taken, kind=None):  # up to three unused moments near this 
 def cmd_repeats(a):
     P = Proj(a.project)
     repeats(P, timeline(P), a)
+
+
+# ---------- the plan as it is now ----------
+def tidy(v):  # numbers that mean the same look the same, on every computer
+    if isinstance(v, dict):
+        return {k: tidy(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [tidy(x) for x in v]
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return round(float(v), 4) + 0.0
+    return v
+
+
+def title_info(T, base):
+    T = {**base, **(T or {})}
+    lines = [x for x in T.get('lines') or [] if x]
+    if not lines or not T.get('on', True):
+        return None
+    o = {k: T.get(k) for k in ('side', 'height', 'size', 'seconds', 'color')}
+    return dict(o, lines=lines, font=os.path.basename(T.get('font') or ''))
+
+
+def song_info(P):
+    f = P.song()
+    if not f:
+        return None
+    S = jload(P.p('music', 'song.json'), {})
+    mine = S if S.get('file') == P.brief['song'] else {}
+    return dict(
+        file=hashlib.md5(open(f, 'rb').read()).hexdigest() if os.path.exists(f) else '',
+        lufs=S.get('lufs', -14.0),
+        seconds=S.get('seconds'),
+        name=mine.get('name') or os.path.basename(f),
+        order=mine.get('order') or '',
+    )
+
+
+def plan_of(P, R, g):  # everything that changes the picture or the sound, and nothing else but names for the page
+    num = lambda r, c: ts(r[c]) if r.get(c) else None
+    shots = []
+    for r in R:
+        heard = bool(r.get('sound_db') and r['m'].get('audio'))
+        shots.append(
+            dict(
+                source=r['source'],
+                kind=r['m']['kind'],
+                file=r['m']['size'],
+                start=r['f0'],
+                frames=r['n'],
+                tin=r['tin'],
+                speed=r['sp'],
+                zoom=r['z'],
+                cx=pair(r.get('cx'), 0.5),
+                cy=pair(r.get('cy'), 0.5),
+                fit=r.get('fit') or '',
+                dissolve=r['xf'],
+                sound_db=float(r['sound_db']) if heard else None,
+                sound_lead=num(r, 'sound_lead') if heard else None,
+                sound_tail=num(r, 'sound_tail') if heard else None,
+                music_db=abs(float(r['music_db'])) if r.get('music_db') else None,
+                colour={k: v for k, v in g[r['id']].items() if k != 'f'} if g[r['id']] else None,
+            )
+        )
+    film = dict(
+        size=[P.W, P.H],
+        fps=str(P.fps),
+        song=song_info(P),
+        sound=dict(P.snd, own_ending=str(P.snd['own_ending']).lower(), loudness=P.brief['song_loudness']),
+        look={k: P.flook[k] for k in ('warmth', 'fade', 'shadows', 'color')} if P.v2 else None,
+        texture={k: P.look[k] for k in ('grain', 'glow')},
+        opening=title_info(P.brief.get('opening_title'), BRIEF['opening_title']),
+        closing=title_info(P.brief.get('title_card'), BRIEF['title_card']),
+    )
+    return tidy(dict(film=film, shots=shots))
+
+
+def fingerprint(plan):  # no file times, no folders, nothing about the computer
+    film = dict(plan['film'])
+    if film['song']:
+        film['song'] = {k: v for k, v in film['song'].items() if k not in ('name', 'order')}
+    return hashlib.md5(json.dumps([film, plan['shots']], sort_keys=True).encode()).hexdigest()
+
+
+def plan_now(P):
+    R = timeline(P)
+    g = grades(P, R)
+    miss = [r['id'] for r in R if not g[r['id']]]
+    if miss:
+        die('no grade yet for shots ' + ', '.join(miss) + '. Run "hl.py grade".')
+    plan = plan_of(P, R, g)
+    return R, g, plan, fingerprint(plan)
+
+
+def save_version(P, name, plan):  # the plan of a film that can be watched, a draft too
+    d = P.p('versions', name) + '/'
+    os.makedirs(d, exist_ok=True)
+    for f in (('timeline.csv',), ('brief.json',), ('grade', 'measured.json'), ('grade', 'overrides.json')):
+        if os.path.exists(P.p(*f)):
+            shutil.copy(P.p(*f), d + f[-1])
+        elif os.path.exists(d + f[-1]):
+            os.remove(d + f[-1])  # left by the draft before this one
+    jsave(dict(plan, made=time.time(), fingerprint=fingerprint(plan)), d + 'plan.json')
+
+
+def version_plan(P, name):  # the plan of a finished version, also of one made before v2.8, or None
+    d = P.p('versions', name)
+    if os.path.exists(os.path.join(d, 'plan.json')):
+        return jload(os.path.join(d, 'plan.json'))
+    try:
+        Q = copy.copy(P)
+        Q.use(jload(os.path.join(d, 'brief.json'), {}))
+        R = timeline(Q, os.path.join(d, 'timeline.csv'))
+        return plan_of(Q, R, grades(Q, R, d))
+    except (SystemExit, Exception):
+        return None
+
+
+def last_version(P):  # the newest film that could be watched, draft or full: its name and its plan
+    d = os.path.join(P.d, 'versions')
+    L = []
+    for n in os.listdir(d) if os.path.isdir(d) else []:
+        q, t, f = (os.path.join(d, n, 'plan.json'), os.path.join(d, n, 'timeline.csv'), P.p('renders', n + '.mp4'))
+        if os.path.exists(q):
+            L.append((jload(q)['made'], n))
+        elif os.path.exists(t):
+            L.append((os.path.getmtime(f if os.path.exists(f) else t), n))
+    for _, n in sorted(L, reverse=True):
+        q = version_plan(P, n)
+        if q:
+            return n, q
+    return None, None
+
+
+# ---------- what changed ----------
+def match(old, new):  # new shot number -> old shot number, by source and by the part of the clip
+    M = {}
+    free = set(range(len(old)))
+    end = lambda s: s['tin'] + s['frames'] * s['speed']
+
+    def score(i, j, exact):
+        a, b = new[i], old[j]
+        if a['source'] != b['source'] or exact and abs(a['tin'] - b['tin']) > 0.02:
+            return None
+        both = min(end(a), end(b)) - max(a['tin'], b['tin'])
+        return None if both <= 0 else (0 if exact else -both, abs(i - j))
+
+    for exact in (True, False):
+        for i in range(len(new)):
+            C = [] if i in M else [(score(i, j, exact), j) for j in free if score(i, j, exact)]
+            if C:
+                M[i] = min(C)[1]
+                free.discard(M[i])
+    return M, sorted(free)
+
+
+def in_order(Q):  # the longest run of numbers that only go up. Every other shot was moved
+    best = []
+    for i, x in enumerate(Q):
+        best.append(max((b for b in best[:i] if b[-1] < x), key=len, default=[]) + [x])
+    return set(max(best, key=len, default=[]))
+
+
+def db_text(v):
+    return 'off' if v is None else f'{v:g} dB'
+
+
+def film_changes(a, b):  # changes for the whole film, in words
+    out = []
+    s, t = a['song'], b['song']
+    if (s or {}).get('file') != (t or {}).get('file'):
+        if s and t and s['name'] == t['name'] and s['order'] != t['order']:
+            out.append(f"Song order: now {t['order'] or 'as recorded'}, was {s['order'] or 'as recorded'}")
+        else:
+            out.append(f"Song: now {t['name'] if t else 'none'}, was {s['name'] if s else 'none'}")
+    elif s and t and (s['lufs'], s['seconds']) != (t['lufs'], t['seconds']):
+        out.append('Song: measured again, so its level can differ a little')
+    for k, n in (('look', 'Look'), ('texture', 'Grain and glow'), ('sound', 'Sound settings')):
+        p, q = a[k] or {}, b[k] or {}
+        w = lambda v: 'not set' if v is None else f'{v:g}' if isinstance(v, float) else v
+        d = [f"{x.replace('_', ' ')} now {w(q.get(x))}, was {w(p.get(x))}" for x in {**p, **q} if p.get(x) != q.get(x)]
+        if d:
+            out.append(n + ': ' + '; '.join(d))
+    for k, n in (('opening', 'Opening title'), ('closing', 'Closing title')):
+        p, q = a[k], b[k]
+        if p != q:
+            if not p or not q:
+                out.append(f"{n}: {'added' if q else 'taken out'}")
+            else:
+                d = [x for x in q if p.get(x) != q[x]]
+                out.append(f"{n}: changed {', '.join('text' if x == 'lines' else x for x in d)}")
+    if a['size'] != b['size']:
+        out.append('Size: now {:g} x {:g}, was {:g} x {:g}'.format(*b['size'], *a['size']))
+    if a['fps'] != b['fps']:
+        out.append(f"Frame rate: now {float(Fraction(b['fps'])):.2f}, was {float(Fraction(a['fps'])):.2f}")
+    return out
+
+
+def shot_changes(a, b, fa, fb):  # (changes, quiet notes) between two versions of one shot
+    C, N = [], []
+    slip = abs(a['tin'] - b['tin']) > 0.02
+    part = lambda s, f: f"{s['tin']:.1f}s to {s['tin'] + s['frames'] / f * s['speed']:.1f}s"
+    d = b['frames'] / fb - a['frames'] / fa
+    longer = f"{abs(d):.1f}s {'longer' if d > 0 else 'shorter'}"
+    if slip or abs(d) * fb > 1.5:
+        w = [longer] if abs(d) >= 0.05 else []
+        w += [f'uses {part(b, fb)} of the clip, was {part(a, fa)}'] if b['kind'] != 'still' else []
+        C.append(('Trimmed', ', '.join(w)))
+    elif abs(d) * fb > 0.5:
+        N.append('one frame ' + ('longer' if d > 0 else 'shorter'))
+    if a['speed'] != b['speed']:
+        C.append(('Speed', f"now {b['speed']:g}, was {a['speed']:g}"))
+    if any(a[k] != b[k] for k in ('zoom', 'cx', 'cy', 'fit')):
+        q = lambda s: 'whole picture with blurred sides' if s['fit'] == 'blur' else f"zoom {s['zoom']:g}"
+        C.append(('Reframed', q(b) + (f', was {q(a)}' if q(a) != q(b) else ', new position')))
+    if any(a[k] != b[k] for k in ('sound_db', 'sound_lead', 'sound_tail', 'music_db')):
+        w = []
+        if a['sound_db'] != b['sound_db']:
+            w.append(f"clip sound {db_text(b['sound_db'])}, was {db_text(a['sound_db'])}")
+        elif a['sound_lead'] != b['sound_lead'] or a['sound_tail'] != b['sound_tail']:
+            w.append('starts or fades at another moment')
+        if a['music_db'] != b['music_db']:
+            q = lambda v: 'automatic' if v is None else f'down {v:g} dB' if v else 'kept up'
+            w.append(f"music {q(b['music_db'])}, was {q(a['music_db'])}")
+        C.append(('Sound', '; '.join(w)))
+    if a['colour'] and b['colour'] and a['colour'] != b['colour']:
+        if slip:
+            N.append('colour measured again for the new moment')
+        else:
+            C.append(('Colour', 'graded differently'))
+    if a['dissolve'] != b['dissolve']:
+        q = lambda s, f: f"{s['dissolve'] / f:.1f}s" if s['dissolve'] else 'a straight cut'
+        C.append(('Dissolve', f'now {q(b, fb)}, was {q(a, fa)}'))
+    if a['file'] != b['file']:
+        C.append(('Other file', 'the clip behind this name is not the same file as before'))
+    return C, N
+
+
+def compare(old, new):  # film changes, {shot number: (changes, quiet notes)}, removed shots
+    A, B = old['shots'], new['shots']
+    fa, fb = float(Fraction(old['film']['fps'])), float(Fraction(new['film']['fps']))
+    M, gone = match(A, B)
+    stay = in_order([M[i] for i in sorted(M)])
+    out = {}
+    for i, b in enumerate(B):
+        if i not in M:
+            out[i] = ([('New', '')], [])
+            continue
+        a = A[M[i]]
+        C, N = shot_changes(a, b, fa, fb)
+        d = b['start'] / fb - a['start'] / fa
+        if M[i] not in stay:
+            C.insert(0, ('Moved', f"was shot {M[i] + 1:02d} at {mmss(a['start'] / fa)}"))
+        elif abs(d) >= 0.05:
+            N.append(f"starts {abs(d):.1f}s {'later' if d > 0 else 'earlier'}")
+        out[i] = (C, N)
+    return film_changes(old['film'], new['film']), out, [(j, A[j], A[j]['start'] / fa, fa) for j in gone]
+
+
+# ---------- approvals ----------
+def approvals(P):
+    return jload(P.p('approvals.json'), {})
+
+
+def pages(P):  # timeline pages, newest first
+    d = os.path.join(P.d, 'review')
+    F = [f for f in (os.listdir(d) if os.path.isdir(d) else []) if re.fullmatch(r'plan_\d+\.html', f)]
+    return sorted(F, key=lambda f: -int(f[5:-5]))
+
+
+def page_of(P, fp):  # the newest timeline page made for this plan, or ''
+    for f in pages(P):
+        with open(P.p('review', f), encoding='utf-8') as o:
+            if f'content="{fp}"' in o.read(600):
+                return f
+    return ''
+
+
+def draft_of(P, fp):  # was the draft made from this plan?
+    q = jload(os.path.join(P.d, 'versions', 'draft', 'plan.json')) or {}
+    return q.get('fingerprint') == fp and os.path.exists(os.path.join(P.d, 'renders', 'draft.mp4'))
+
+
+def missing(P, fp, draft=False):  # one plain sentence: which yes is missing, and which command comes next. '' when none
+    A = approvals(P)
+    has = lambda k: (A.get(k) or {}).get('fingerprint') == fp
+    if not has('plan'):
+        why = (
+            'the plan has changed since the user said yes to the timeline page'
+            if A.get('plan')
+            else 'the user has not said yes to the timeline page yet'
+        )
+        f = page_of(P, fp)
+        return why + (
+            f', so show them review/{f} and run hl.py approve plan after a clear yes.'
+            if f
+            else ', so make the page with hl.py plan and show it to them.'
+        )
+    if draft or has('draft'):
+        return ''
+    if draft_of(P, fp):
+        return 'the user has not said yes to the draft yet, so run hl.py approve draft after they watched all of it with sound.'
+    return 'there is no draft of this plan yet, so make one with hl.py render --draft and let the user watch it.'
+
+
+def film_name(f):
+    f = os.path.basename(f)
+    return f[:-4] if f.endswith('.mp4') else f
+
+
+def cmd_approve(a):
+    P = Proj(a.project)
+    if a.skip and a.step != 'draft':
+        die('--skip works only with approve draft.')
+    if bool(a.film) != (a.step == 'final'):
+        die('name the finished film, for example hl.py approve final v3. The other steps take no name.')
+    A = approvals(P)
+    now = dict(when=time.strftime('%Y-%m-%d %H:%M:%S'))
+    if a.step == 'final':
+        n = film_name(a.film)
+        f = P.p('renders', n + '.mp4')
+        if n == 'draft':
+            die('a draft cannot be final, so make the full film first with hl.py render --out NAME.')
+        if not os.path.exists(f):
+            die(f'there is no full film called {n}, so check the name with hl.py status.')
+        if not os.path.isdir(os.path.join(P.d, 'versions', n)) and re.search(r'_\d+p_[\d.]+mb$', n):
+            die(f'{n} is a smaller copy, so name the full film it was made from.')
+        q = version_plan(P, n)
+        now.update(fingerprint=fingerprint(q) if q else '', bytes=os.path.getsize(f))
+        A.setdefault('final', {})[n] = now
+        jsave(A, P.p('approvals.json'))
+        print(f'Final, approved by the user: {n}. For a copy for Apple Photos: hl.py apple {n}')
+        return
+    _, _, _, fp = plan_now(P)
+    now['fingerprint'] = fp
+    if a.step == 'plan':
+        f = page_of(P, fp)
+        if not f:
+            die(
+                'there is no timeline page for the plan as it is now, so make it with hl.py plan and show it to the user.'
+            )
+        now['page'] = f
+    elif a.skip:
+        now['skipped'] = True
+    elif not draft_of(P, fp):
+        die('there is no draft of the plan as it is now, so make one with hl.py render --draft.')
+    A[a.step] = now
+    jsave(A, P.p('approvals.json'))
+    w = missing(P, fp)
+    print(
+        ('The user chose to skip the draft. ' if a.skip else f'Approved by the user: {a.step}. ')
+        + ('Next: ' + w if w else 'Next: hl.py render --out NAME')
+    )
+
+
+# ---------- timeline page ----------
+CSS = """
+*{box-sizing:border-box}body{margin:0;background:#f4f3f0;color:#22201d;font:16px/1.45 -apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:1240px;margin:0 auto;padding:24px 20px 60px}h1{font-size:26px;line-height:1.2;margin:0 0 4px}h2{font-size:18px;margin:28px 0 8px}
+p{margin:0 0 8px}.quiet{color:#6a655d}.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px 24px;margin:20px 0}
+.facts div{border-top:1px solid #d5d1c8;padding-top:6px;overflow-wrap:anywhere}.facts b{display:block;font-size:13px;font-weight:600;color:#6a655d}
+ul{margin:0;padding-left:20px}li{margin:3px 0;overflow-wrap:anywhere}
+#only{width:20px;height:20px;margin:0;accent-color:#a4491a}#only{vertical-align:middle;margin-right:8px}label[for=only]{display:inline-block;padding:10px 0;cursor:pointer}
+table{width:100%;border-collapse:collapse;background:#fff;margin-top:8px}th{position:sticky;top:0;background:#22201d;color:#fff;text-align:left;font-size:14px;padding:8px 12px;z-index:1}
+td{padding:12px;border-top:1px solid #e3e0d9;vertical-align:top;overflow-wrap:anywhere}td p{margin:0 0 3px}.time{white-space:nowrap;font-variant-numeric:tabular-nums}
+.shot{width:324px}.shot img{display:block;width:300px;max-width:100%;height:auto;background:#22201d}.tall .shot img{width:170px}.none{width:300px;max-width:100%;padding:40px 12px;background:#e3e0d9;color:#6a655d}
+tr.changed td{background:#fff5ea}tr.changed td:first-child{box-shadow:inset 5px 0 #a4491a}.changed .what b{color:#8a3a10}.section td{background:#e9e6df;font-weight:600;padding:6px 12px}
+#only:checked~table tr.same,#only:checked~table tr.section{display:none}
+@media(max-width:760px){main{padding:18px 12px 40px}h1{font-size:22px}.facts{grid-template-columns:1fr 1fr;gap:10px 16px}thead{display:none}table,tbody,tr,td{display:block}table{background:none}
+tr{background:#fff;margin:0 0 14px}tr.changed{background:#fff5ea;box-shadow:inset 5px 0 #a4491a}tr.changed td{background:none}tr.changed td:first-child{box-shadow:none}td{border:0;padding:6px 14px}td:first-child{padding-top:10px}td:last-child{padding-bottom:12px}
+td.shot{padding:4px 14px}.shot img,.none{width:100%}.tall .shot img{width:60%;margin:0 auto}td.empty{display:none}td[data-l]::before{content:attr(data-l);display:block;font-size:13px;font-weight:600;color:#6a655d}.time{white-space:normal}.shot{width:auto}}
+"""
+
+
+def moment(
+    P, r, last, op
+):  # where in the shot the picture is taken: the middle, or where a title can be read. And how visible the closing title is
+    d = r['d']
+    t = d / 2
+    if op:
+        f = 0.4 + min(0.7, op[1] / 4)
+        a, b = max(r['t0'], f), min(r['t0'] + d, op[1] - min(0.7, op[1] / 4))
+        if a < b:
+            t = (a + b) / 2 - r['t0']
+    al = 0.0
+    if last:
+        q = min(float(P.brief['title_card']['seconds']), d - 0.5)
+        if q > 0:
+            t = max(0.0, min(d - 1.3, max(d - q + 1.2, (2 * d - q - 0.1) / 2)))
+            al = float(np.clip((t - (d - q)) / 1.2, 0, 1))
+    return float(np.clip(t / d, 0, 1)), al
+
+
+def sound_text(P, r, H):  # what is heard in this shot, in words
+    e = H.get(r['id'])
+    song = bool(P.song())
+    out = []
+    if e and e['clip']:
+        out.append(
+            f"Clip sound at {float(r['sound_db']):g} dB" + (f", raised {e['up']:.0f} dB" if e['up'] >= 0.5 else '')
+        )
+    else:
+        out.append('')
+    if e and song and e['down'] >= 0.5:
+        why = {'voice': ' under a voice', 'play': ' under lively sound', 'by hand': ', set by hand'}.get(e['front'], '')
+        out.append(
+            f"Music goes down {e['down']:.0f} dB{why}" if e['front'] else f"Music is still low, by {e['down']:.0f} dB"
+        )
+    elif e and e['clip'] and song:
+        out.append('Music stays up')
+    if e and e['clip'] and e['lead'] > 0.05:
+        out.append(f"Its sound starts {e['lead']:.1f}s before the cut")
+    if e and e['clip'] and e['after'] > 0.05:
+        out.append(f"Its sound carries on for {e['after']:.1f}s after the cut")
+    for q in H.values():
+        if q['clip'] and q['id'] != r['id']:
+            both = min(r['t0'] + r['d'], q['to']) - max(r['t0'], q['from'])
+            if both > 0.05:
+                out.append(f"Sound of shot {q['id']} is also heard for {both:.1f}s")
+    if not out[0]:  # its own sound is off. Another shot may still be heard under it
+        other = any(x.startswith('Sound of shot') for x in out)
+        out[0] = (
+            ('Music, its own sound is off' if other else 'Music only')
+            if song
+            else 'Its own sound is off' if other else 'No sound'
+        )
+    return out
+
+
+def cmd_plan(a):
+    P = Proj(a.project)
+    t0 = time.time()
+    left = lambda: max(5.0, a.budget - (time.time() - t0))
+    late = lambda: time.time() - t0 > a.budget * 0.6
+    R, g, plan, fp = plan_now(P)
+    bad, warn, _, tags = checks(P, R)
+    if bad:
+        die('fix this first: ' + '; '.join(bad))
+    op, ti = opening(P), titlecard(P)
+    at = {r['id']: moment(P, r, ti and r is R[-1], op if op and r['t0'] < op[1] else None) for r in R}
+    S = [r for r in R if r['m']['kind'] == 'still']
+    I = grabs(P, [(r, at[r['id']][0]) for r in R] + [(r, u) for r in S for u in (0.0, 1.0)], a)
+    if late():
+        print('All pictures are ready. Run the same command again to continue.')
+        return
+    b = argparse.Namespace(**{**vars(a), 'budget': left()})
+    mute = lambda *x: None
+    warn += [w + '. Change the crop' for w in moving(P, R, g, b, mute)]
+    b.budget = left()
+    warn += ['possible repeat: ' + w for w in repeats(P, R, b, mute)]
+    if late():
+        print('All pictures are compared. Run the same command again to continue.')
+        return
+    with contextlib.redirect_stdout(io.StringIO()):
+        sound.report(P, R, 'plan', True)
+    pics = []
+    A = P.W / P.H
+    for r, im in zip(R, I):
+        u, al = at[r['id']]
+        v = None if im is None else view(P, r, im, u, 480 if A >= 1 else 270)
+        if v is not None:
+            v = look.apply(v, g[r['id']])
+            t = r['t0'] + u * r['d']
+            if op and 0.4 < t < op[1]:
+                v = with_title(v, op, t)[0]
+            if al:
+                v = with_title(v, (ti,), t, al)[0]
+        pics.append(v)
+    name, old = last_version(P)
+    diff = compare(old, plan) if old else ([], {}, [])
+    n = int((pages(P) or ['plan_0.html'])[0][5:-5]) + 1
+    f = P.p('review', f'plan_{n:02d}.html')
+    open(f + '.part', 'w', encoding='utf-8').write(page(P, R, plan, fp, n, pics, warn, tags, name, diff))
+    os.replace(f + '.part', f)
+    k = len(diff[0]) + len(diff[2]) + sum(bool(c) for c, _ in diff[1].values())
+    print(f"{f}\n{len(R)} shots, {f'{k} changes since {name}' if name else 'first version'}, {len(warn)} open warnings")
+    print('Next: show this page to the user. After a clear yes: hl.py approve plan')
+
+
+def page(P, R, plan, fp, n, pics, warn, tags, name, diff):
+    E = lambda s: html.escape(str(s))
+    film, by, gone = diff
+    T = R[-1]['t0'] + R[-1]['d']
+    H = P.heard
+    song = plan['film']['song']
+    who = {p.get('tag'): p.get('who') for p in P.brief['people']}
+    title = lambda t: E(' / '.join(t['lines'])) + f", {t['seconds']:g}s" if t else 'none'
+    lk = P.flook['name'] or 'set by hand' if P.brief.get('look_picked') else 'not picked yet'
+    lk = lk if P.v2 else 'colour from before v2.4'
+    people = [f"{E(k)}{E(' (' + who[k] + ')') if who.get(k) else ''}: {s:.0f}s" for k, (s, _) in tags.items()]
+    ch = sum(bool(c) for c, _ in by.values())
+    total = len(film) + ch + len(gone)
+    facts = [
+        ('Length', mmss(T)),
+        ('Shots', len(R)),
+        (
+            'Song',
+            (E(song['name']) + (f", in the order {E(song['order'])}" if song['order'] else '')) if song else 'none',
+        ),
+        ('Look', E(lk)),
+        ('Opening title', title(plan['film']['opening'])),
+        ('Closing title', title(plan['film']['closing'])),
+        ('Seconds per person', '<br>'.join(people) or 'nobody is tagged'),
+        ('Changes', f'{total} since {E(name)}' if name else 'First version'),
+    ]
+    o = [
+        f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="memontage-plan" content="{fp}">'
+        + '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        + f"<title>Plan {n:02d}, {E(P.brief.get('title') or 'Memontage')}</title><style>{CSS}</style></head>"
+        + f"<body{'' if P.W >= P.H else chr(32) + 'class=' + chr(34) + 'tall' + chr(34)}><main>",
+        f"<h1>{E(P.brief.get('title') or 'Timeline')}, plan {n:02d}</h1>",
+        f"<p>{E(P.brief['story_in_one_line'])}</p>" if P.brief['story_in_one_line'] else '',
+        '<div class="facts">' + ''.join(f'<div><b>{k}</b>{v}</div>' for k, v in facts) + '</div>',
+    ]
+    if film:
+        o.append('<h2>Changed for the whole film</h2><ul>' + ''.join(f'<li>{E(x)}</li>' for x in film) + '</ul>')
+    o.append(f'<h2>Open warnings: {len(warn) or "none"}</h2>')
+    if warn:
+        # these lines were written for Claude, and here the user reads them
+        for x, y in (
+            ('the user was', 'you were'),
+            ('the user has', 'you have'),
+            ('the user', 'you'),
+            ('you wants', 'you want'),
+        ):
+            warn = [w.replace(x, y) for w in warn]
+        big = lambda w: w if w.startswith('brief.json') else w[:1].upper() + w[1:]
+        o.append('<ul>' + ''.join(f'<li>{E(big(w))}</li>' for w in warn) + '</ul>')
+    o.append('<h2>Shots</h2>')
+    if name:
+        o.append(f'<input type="checkbox" id="only"><label for="only">Show only the {ch} changed shots</label>')
+    o.append(
+        '<table><thead><tr><th>Time</th><th>Clip</th><th>Screenshot</th><th>Sound</th>'
+        + ('<th>What changed</th>' if name else '')
+        + '</tr></thead><tbody>'
+    )
+    sec = ''
+    for i, (r, v) in enumerate(zip(R, pics)):
+        if r.get('section') and r['section'] != sec:
+            sec = r['section']
+            o.append(f'<tr class="section"><td colspan="5">{E(sec)}</td></tr>')
+        C, N = by.get(i, ([], []))
+        clip = [f"<b>{E(r['source'])}</b>"]
+        if r['m']['kind'] == 'still':
+            clip.append('Photo')
+        else:
+            clip.append(f"{r['tin']:.1f}s to {r['tin'] + r['d'] * r['sp']:.1f}s of the clip")
+        if r['sp'] != 1:
+            clip.append(f"Speed {r['sp']:g}")
+        if r['xf']:
+            clip.append(f"Dissolves in over {r['xf'] / float(P.fps):.1f}s")
+        if r.get('what'):
+            clip.append(f"<span class=\"quiet\">{E(r['what'])}</span>")
+        if v is None:
+            pic = '<div class="none">No picture could be read</div>'
+        else:
+            b = base64.b64encode(cv2.imencode('.jpg', v, [1, 80])[1].tobytes()).decode()
+            pic = f"<img alt=\"Shot {r['id']}\" width=\"{v.shape[1]}\" height=\"{v.shape[0]}\" src=\"data:image/jpeg;base64,{b}\">"
+        p = lambda L: ''.join(f'<p>{x}</p>' for x in L)
+        what = p([f'<b>{k}</b>' + (f': {E(x)}' if x else '') for k, x in C]) + p(
+            [f'<span class="quiet">{E(x[:1].upper() + x[1:])}</span>' for x in N]
+        )
+        o.append(
+            f"<tr class=\"{'changed' if C else 'same'}\"><td class=\"time\"><b>{r['id']}</b> &nbsp;{mmss(r['t0'])} to {mmss(r['t0'] + r['d'])}</td>"
+            + f'<td>{p(clip)}</td><td class="shot">{pic}</td><td data-l="Sound">{p(E(x) for x in sound_text(P, r, H))}</td>'
+            + (f"<td class=\"what{'' if what else ' empty'}\" data-l=\"What changed\">{what}</td>" if name else '')
+            + '</tr>'
+        )
+    o.append('</tbody></table>')
+    if gone:
+        o.append('<h2>Removed shots</h2><ul>')
+        for j, s, t, fa in gone:
+            w = (
+                'a photo'
+                if s['kind'] == 'still'
+                else f"{s['tin']:.1f}s to {s['tin'] + s['frames'] / fa * s['speed']:.1f}s of the clip"
+            )
+            o.append(f"<li><b>{E(s['source'])}</b>, {w}. It was shot {j + 1:02d} at {mmss(t)}</li>")
+        o.append('</ul>')
+    return '\n'.join(x for x in o if x) + '</main></body></html>\n'
 
 
 # ---------- render ----------
@@ -2489,11 +3116,7 @@ def cmd_render(a):
     P = Proj(a.project)
     if not cmd_check(a):
         die('fix the timeline first.')
-    R = timeline(P)
-    g = grades(P, R)
-    miss = [r['id'] for r in R if not g[r['id']]]
-    if miss:
-        die('no grade yet for shots ' + ', '.join(miss) + '. Run "hl.py grade".')
+    R, g, plan, fp = plan_now(P)
     if not a.draft and not a.out:
         die('give the film a new name, for example --out v1. Versions are never overwritten.')
     if not a.draft and not P.song_ok():
@@ -2505,8 +3128,13 @@ def cmd_render(a):
             'the user has not picked a film look. Run hl.py styles, show them the sheet, then hl.py styles --pick NUMBER. A draft is allowed: hl.py render --draft'
         )
     out = P.p('renders', ('draft.mp4' if a.draft else a.out if a.out.endswith('.mp4') else a.out + '.mp4'))
+    if not a.draft and os.path.basename(out) == 'draft.mp4':
+        die('the name draft is kept for drafts. Use another version name.')
     if os.path.exists(out) and not a.draft:
         die(out + ' exists. Use a new version name.')
+    w = missing(P, fp, a.draft)
+    if w:
+        die(w)
     ti = titlecard(P)
     B = develop(P, [r['m'] for r in R])
     B and die('cannot read ' + str(B))
@@ -2639,15 +3267,10 @@ def cmd_render(a):
     if q.returncode:
         die(q.stderr.decode()[-600:])
     os.replace(out + '.part', out)
-    if not a.draft:
-        d = P.p('versions', os.path.basename(out)[:-4]) + '/'
-        os.makedirs(d, exist_ok=True)
-        [
-            shutil.copy(P.p(*f), d + f[-1])
-            for f in (('timeline.csv',), ('brief.json',), ('grade', 'measured.json'), ('grade', 'overrides.json'))
-            if os.path.exists(P.p(*f))
-        ]
+    save_version(P, os.path.basename(out)[:-4], plan)
     print('Done:', out, mmss(tot))
+    if a.draft:
+        print('Next: let the user watch all of it with sound. After a clear yes: hl.py approve draft')
 
 
 def cmd_sound(a):
@@ -2924,6 +3547,189 @@ def cmd_export(a):
     )
 
 
+# ---------- Apple Photos ----------
+def filmed_last(P, name):  # when the last filmed clip of this film was made: (time, clip) or None
+    f = P.p('versions', name, 'timeline.csv')
+    f = f if os.path.exists(f) else P.p('timeline.csv')
+    C = []
+    for r in rows(f) if os.path.exists(f) else []:
+        k = P.name((r.get('source') or '').strip())
+        m = P.media.get(k)
+        if m:
+            C.append((m['kind'] == 'video', m['taken'] + (ts(r['in']) if r.get('in') else 0), k))
+    return max(C)[1:] if C else None  # a clip counts before a photo, because photos can lose their date
+
+
+def when(d, z):  # the date the user confirmed, with its time zone
+    import zoneinfo
+
+    try:
+        t = datetime.datetime.strptime(d.strip(), '%Y-%m-%d %H:%M')
+    except ValueError:
+        die(f'"{d}" is not a date and time. Example: --date "2026-01-10 18:30"')
+    try:
+        t = t.replace(tzinfo=zoneinfo.ZoneInfo(z))
+    except Exception:
+        die(f'"{z}" is not a time zone name. Example: America/New_York')
+    u = t.astimezone(datetime.timezone.utc)
+    if u.astimezone(t.tzinfo).replace(tzinfo=None) != t.replace(tzinfo=None):
+        die(f'{d} does not exist in {z}, because the clocks went forward. Ask the user for the time again')
+    if not 1970 < t.year < 2100:
+        die(f'the year {t.year} cannot be right. Ask the user for the date again')
+    return t, u
+
+
+def apple_tags(f, T):  # ffmpeg can write these tags too, but in a place where Apple's own software does not find them
+    box = lambda k, *b: struct.pack('>I', 8 + sum(map(len, b))) + k + b''.join(b)
+    num = lambda *n: struct.pack(f'>{len(n)}I', *n)
+    keys = [box(b'mdta', k.encode()) for k in T]
+    vals = [box(num(i + 1), box(b'data', num(1, 0), str(v).encode())) for i, v in enumerate(T.values())]
+    hdlr = box(b'hdlr', num(0, 0), b'mdta', num(0, 0, 0), b'\0\0')
+    meta = box(b'meta', hdlr, box(b'keys', num(0, len(T)), *keys), box(b'ilst', *vals))
+    with open(f, 'r+b') as o:
+        end = o.seek(0, 2)
+        at = n = 0
+        k = b''
+        while at < end:  # the index of the film, called moov, is the last part of the file, so it can grow
+            o.seek(at)
+            n, k = struct.unpack('>I4s', o.read(8))
+            here = at
+            at += struct.unpack('>Q', o.read(8))[0] if n == 1 else n or end - at
+        if k != b'moov' or n < 8 or at != end:
+            die('the dates could not be written, the file is not built as expected.')
+        o.seek(end)
+        o.write(meta)
+        o.seek(here)
+        o.write(num(n + len(meta)))
+
+
+def cmd_apple(a):
+    P = Proj(a.project)
+    t0 = time.time()
+    n = film_name(a.film)
+    f = P.p('renders', n + '.mp4')
+    ok = (approvals(P).get('final') or {}).get(n)
+    if not ok:
+        die(f'the user has not said that {n} is final, so run hl.py approve final {n} after a clear yes.')
+    if not os.path.exists(f) or os.path.getsize(f) != ok['bytes']:
+        die(f'{n} is not the film that was approved as final, so ask the user again and run hl.py approve final {n}.')
+    o = P.p('renders', n + '_apple_photos.mov')
+    if os.path.exists(o):
+        die(o + ' exists. It is never overwritten.')
+    if not a.date:
+        q = filmed_last(P, n)
+        z = P.cfg.get('tz')
+        if q:
+            d = time.strftime('%Y-%m-%d %H:%M', time.localtime(q[0]))
+            print(
+                f"Suggestion: {d}, time zone {z or 'NOT SET'}. That is when {q[1]}, the last filmed clip in this film, was made."
+            )
+        else:
+            print('No suggestion: the clips of this film are not in the log.')
+        print(
+            'Nothing was made yet. Some cameras store local time as if it were UTC, so this can be hours off, and the time zone can be wrong.\n'
+            + 'Ask the user to confirm the date, the time and the time zone. Then: '
+            + f'hl.py apple {n} --date "YYYY-MM-DD HH:MM" --tz America/New_York'
+        )
+        return
+    if not a.tz:
+        die(
+            'the time zone is missing, so ask the user where it was filmed and add --tz, for example --tz America/New_York.'
+        )
+    t, u = when(a.date, a.tz)
+    N, F, _, _, _ = film_info(f)
+    c = 240  # frames. Short parts, because one part must also finish in time on a slow computer
+    S = [(j, j * c, min(c, N - j * c)) for j in range(-(-N // c))]
+    g = film_sig(f, 'apple', 23, c)
+    q_ = lambda j: os.path.join(P.cache, f'a_{g}_{j:03d}.mp4')
+    tag = ['-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709']
+    for j, s, c in S:
+        x = q_(j)
+        if os.path.exists(x):
+            continue
+        if time.time() - t0 > a.budget:
+            print(f'{j} of {len(S)} parts ready. Run the same command again to continue.')
+            return
+        enc = ['-an', '-vf', 'setpts=PTS-STARTPTS,format=yuv420p', '-frames:v', str(c), '-c:v', 'libx264']
+        enc += ['-profile:v', 'high', '-preset', 'medium', '-crf', '23', *tag, '-video_track_timescale', '120000']
+        r = run(['ffmpeg', '-v', 'error', '-y', *cut(f, s, F), *enc, '-f', 'mp4', x + '.part'])
+        if r.returncode:
+            die(r.stderr.decode()[-300:])
+        os.replace(x + '.part', x)
+    li = os.path.join(P.cache, 'apple.txt')
+    open(li, 'w').write(''.join(f"file '{q_(j)}'\nduration {c/float(F):.8f}\n" for j, _, c in S))
+    name = P.brief.get('title') or P.brief.get('event') or n
+    utc, local = u.strftime('%Y-%m-%dT%H:%M:%S.000000Z'), t.strftime('%Y-%m-%dT%H:%M:%S%z')
+    meta = ['-metadata', f'creation_time={utc}', '-metadata', f'title={name}']
+    c = ['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', li, '-i', f, '-map', '0:v', '-map', '1:a?']
+    c += ['-c', 'copy', '-map_metadata', '-1', *meta, '-video_track_timescale', '120000']
+    r = run(c + ['-f', 'mov', o + '.part'])
+    if r.returncode:
+        die(r.stderr.decode()[-300:])
+    apple_tags(o + '.part', {'com.apple.quicktime.creationdate': local, 'com.apple.quicktime.title': name})
+    A, B = facts_of(f), facts_of(o + '.part')
+    bad = [k for k in ('frames', 'width', 'height', 'rate', 'sound') if A[k] != B[k]]
+    bad += ['length'] if abs(A['seconds'] - B['seconds']) > 0.05 else []
+    bad += ['UTC date'] if B['utc'][:19] != utc[:19] else []
+    bad += ['date with time zone'] if B['local'] != local else []
+    if bad:
+        os.remove(o + '.part')
+        for j, _, _ in S:
+            os.remove(q_(j))
+        die('the copy does not match the film: ' + ', '.join(bad) + '. Nothing was kept. Run the same command again.')
+    os.replace(o + '.part', o)
+    os.utime(o, (time.time(), u.timestamp()))
+    for j, _, _ in S:
+        os.remove(q_(j))  # only the working parts of this copy
+    x, y = os.path.getsize(f) / 1e6, os.path.getsize(o) / 1e6
+    print(
+        f"{o}\nFrames: {B['frames']}, same as the film. Length: {B['seconds']:.2f}s, the film has {A['seconds']:.2f}s"
+    )
+    print(f"Date: {B['local']}, in UTC {B['utc'][:19]}. Title: {name}")
+    print(
+        f'Size: {y:.1f} MB, '
+        + (
+            f'{100 * (1 - y / x):.0f}% smaller than the film ({x:.1f} MB)'
+            if y < x
+            else f'NOT smaller than the film ({x:.1f} MB)'
+        )
+    )
+
+
+def facts_of(f):  # what ffprobe says about a finished film. The sound is compared packet by packet
+    j = json.loads(run(['ffprobe', '-v', 'error', '-show_format', '-show_streams', '-of', 'json', f]).stdout)
+    v = next(s for s in j['streams'] if s['codec_type'] == 'video')
+    t = j['format'].get('tags', {})
+    return dict(
+        frames=int(v['nb_frames']),
+        width=v['width'],
+        height=v['height'],
+        rate=Fraction(v['avg_frame_rate']),
+        seconds=float(j['format']['duration']),
+        sound=run(['ffmpeg', '-v', 'error', '-i', f, '-map', '0:a?', '-c', 'copy', '-f', 'md5', '-']).stdout,
+        utc=t.get('creation_time', ''),
+        local=t.get('com.apple.quicktime.creationdate', ''),
+    )
+
+
+def next_step(P):  # (the next command, what a render still waits for)
+    try:
+        _, _, _, fp = plan_now(P)
+    except SystemExit:
+        return 'hl.py check, crop, grade, preview, sound, then hl.py plan', ''
+    w = missing(P, fp)
+    if w:
+        k = [x for x in ('approve plan', 'approve draft', 'render --draft', 'plan') if 'hl.py ' + x in w][0]
+        return 'hl.py ' + k + (', after a clear yes' if 'approve' in k else ''), w
+    for n in sorted(os.listdir(P.p('versions', ''))) if os.path.isdir(os.path.join(P.d, 'versions')) else []:
+        q = jload(os.path.join(P.d, 'versions', n, 'plan.json')) or {}
+        if n != 'draft' and q.get('fingerprint') == fp and os.path.exists(P.p('renders', n + '.mp4')):
+            if n in (approvals(P).get('final') or {}):
+                return f'nothing is open. For a copy for Apple Photos: hl.py apple {n}', ''
+            return f'hl.py goldfish {n}, and hl.py approve final {n} when the user says it is final', ''
+    return 'hl.py render --out NAME', ''
+
+
 def cmd_status(a):  # where a project stands, for coming back later
     P = Proj(a.project)
     n = sum(m['kind'] != 'song' for m in P.media.values())
@@ -2946,6 +3752,14 @@ def cmd_status(a):  # where a project stands, for coming back later
         + f"\nPhotos: {len(photos(P))} usable, wanted: {wants(P) or '(not asked)'}. Opening title: {'on' if (b.get('opening_title') or {}).get('on') else 'off'}"
         + f"\nTimeline: {'yes' if t else 'not yet'}\nFilms, oldest first: {', '.join(vs) or 'none'}"
     )
+    step, w = next_step(P) if t and who and not gone else ('', '')
+    A = approvals(P)
+    said = lambda k: 'no' if not A.get(k) else ('skipped ' if A[k].get('skipped') else 'yes ') + A[k]['when'][:16]
+    print(
+        f"Approved by the user: timeline page {said('plan')}, draft {said('draft')}, final {', '.join(A.get('final') or {}) or 'none'}"
+    )
+    if w:
+        print('Before a render:', w[0].upper() + w[1:])
     if gone:
         print(f'MISSING: {len(gone)} source files, for example {gone[0]}. Is the drive or folder connected?')
     bad = [m['file'] for m in P.media.values() if m.get('bad')]
@@ -2964,15 +3778,7 @@ def cmd_status(a):  # where a project stands, for coming back later
                 else (
                     ('hl.py styles, ' if P.v2 else '') + 'ask who is who, fill brief.json'
                     if not who
-                    else (
-                        'write timeline.csv'
-                        if not t
-                        else (
-                            'hl.py check, crop, grade, preview, sound, then show the user'
-                            if not vs
-                            else 'hl.py goldfish ' + vs[-1]
-                        )
-                    )
+                    else ('write timeline.csv' if not t else step)
                 )
             )
         ),
@@ -3018,6 +3824,15 @@ def main():
     q = add('render')
     q.add_argument('--draft', action='store_true')
     q.add_argument('--out')
+    add('plan')
+    q = add('approve')
+    q.add_argument('step', choices=['plan', 'draft', 'final'])
+    q.add_argument('film', nargs='?')
+    q.add_argument('--skip', action='store_true', help='the user does not want to watch a draft')
+    q = add('apple')
+    q.add_argument('film')
+    q.add_argument('--date')
+    q.add_argument('--tz')
     add('goldfish').add_argument('film')
     q = add('export')
     q.add_argument('film')
