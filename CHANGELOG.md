@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.8.1, 31 December 2026
+- Fixed: `hl.py apple` stopped with "the dates could not be written" in Claude's cloud workspace, and with any ffmpeg that puts the index of the film first.
+- Nothing else changed. Films and approvals from 2.8 stay valid.
+
 ## 2.8, 31 December 2026
 - Timeline page: `hl.py plan` shows every shot with a picture, its sound, and what changed since the last film you could watch.
 - Every render waits for your yes: first to the timeline page, then to a draft. Any change to picture or sound needs a new yes.
