@@ -27,7 +27,7 @@ Run inside the event folder or its _memontage folder, or add --project DIR. Long
 continue where they stopped when run again. Needs ffmpeg, numpy,
 opencv-python, pillow, rawpy, pi-heif, onnxruntime."""
 
-VERSION = '2.8'
+VERSION = '2.8.1'
 import argparse, contextlib, copy, csv, datetime, hashlib, html, io, json, multiprocessing, os, re, shutil, subprocess, sys
 import base64, struct, threading, time
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor, wait, FIRST_COMPLETED
@@ -3663,7 +3663,8 @@ def cmd_apple(a):
     meta = ['-metadata', f'creation_time={utc}', '-metadata', f'title={name}']
     c = ['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', li, '-i', f, '-map', '0:v', '-map', '1:a?']
     c += ['-c', 'copy', '-map_metadata', '-1', *meta, '-video_track_timescale', '120000']
-    r = run(c + ['-f', 'mov', o + '.part'])
+    # apple_tags needs the index last in the file, and some ffmpeg installs put it first unless told not to
+    r = run(c + ['-movflags', '-faststart', '-f', 'mov', o + '.part'])
     if r.returncode:
         die(r.stderr.decode()[-300:])
     apple_tags(o + '.part', {'com.apple.quicktime.creationdate': local, 'com.apple.quicktime.title': name})
